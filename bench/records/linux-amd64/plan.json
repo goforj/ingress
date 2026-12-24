@@ -1,0 +1,26 @@
+{
+  "schema": 1,
+  "workload": "b72d70ea03943eb34bd3c9b3e85453d76805e55eacea6ca38e407e4af0bf897d",
+  "started": "20261224T234919.822673Z",
+  "image": "nginx:1.30.9-alpine@sha256:83cc137be6094da4a311e2882a048eb15d463ff06250f4c05dd611d27468bdce",
+  "cases": {
+    "tls": 512,
+    "http": 64,
+    "api": 128,
+    "upload": 16,
+    "download": 16,
+    "events": 32,
+    "churn": 16,
+    "tcp": 1000,
+    "udp": 256,
+    "hold": 10000
+  },
+  "seconds": 10,
+  "repeat": 2,
+  "commit": "f0bbdf27f180317364ac88141a11798f57d5f51b",
+  "dirty": false,
+  "arch": "amd64",
+  "go": "go version go1.27.0 darwin/arm64",
+  "build": "CGO_ENABLED=0 go build -trimpath",
+  "binary_sha256": "2727f6214e8d4d0e0567cf5c6268f1d6846a093815608f8dfe9f06d5cd3c00c5"
+}

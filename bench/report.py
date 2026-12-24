@@ -3,6 +3,8 @@
 import csv
 import json
 import math
+import re
+import shutil
 from statistics import median
 
 
@@ -21,6 +23,7 @@ def load(folder):
     }
     if (
         plan["schema"] != 1
+        or not expected
         or len(hosts) != 1
         or len(rows) != len(expected)
         or expected != {(r["mode"], r["engine"], r["trial"]) for r in rows}
@@ -29,6 +32,8 @@ def load(folder):
     for row in rows:
         if (
             row["clients"] != plan["cases"][row["mode"]]
+            or not math.isfinite(row["elapsed"])
+            or row["elapsed"] <= 0
             or (row["mode"] != "churn" and row["elapsed"] < plan["seconds"])
             or not math.isclose(row["rate"], row["verified"] / row["elapsed"])
             or row["p99_us"] < row["p50_us"]
@@ -55,25 +60,103 @@ def passed(row):
     )
 
 
+def record_path(root, name):
+    if not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_-]*", name):
+        raise ValueError(
+            "Use a record name with letters, digits, underscores or hyphens"
+        )
+    dest = root / name
+    if dest.exists():
+        raise ValueError(f"Record already exists at {dest}")
+    return dest
+
+
+def record(folder, root, name):
+    dest = record_path(root, name)
+    dest.mkdir(parents=True)
+    try:
+        for file in ("plan.json", "samples.jsonl"):
+            shutil.copyfile(folder / file, dest / file)
+        if not render(dest):
+            raise ValueError("Cannot promote a failed run to a baseline")
+    except BaseException:
+        shutil.rmtree(dest)
+        raise
+    return dest
+
+
+def check_plan(plan, prev):
+    if any(
+        prev[k] != plan[k] for k in ("seconds", "repeat", "image", "cases", "workload")
+    ) or list(prev["cases"]) != list(plan["cases"]):
+        raise ValueError("Use matching trials, workloads, duration and image")
+
+
+def summary(rows):
+    lines = [
+        "## Go compared with NGINX",
+        "",
+        "Rates count verified operations per second. Idle tests show connections verified after the wait. A positive rate difference favors Go.",
+        "",
+        "| Workload | Go | NGINX | Rate difference | Go p99 ms | NGINX p99 ms | Go peak MiB | NGINX peak MiB |",
+        "|---|---:|---:|---:|---:|---:|---:|---:|",
+    ]
+    groups = group(rows)
+    for mode in dict.fromkeys(r["mode"] for r in rows):
+        go, nginx = (groups[mode, engine] for engine in ("go", "nginx"))
+        idle = mode.startswith("hold")
+        field = "verified" if idle else "rate"
+        a, b = [median(r[field] for r in items) for items in (go, nginx)]
+        delta = f"{a / b - 1:+.1%}" if b and not idle else ""
+        if not all(map(passed, go + nginx)):
+            delta = "FAIL"
+        p, q = [median(r["p99_us"] for r in items) / 1000 for items in (go, nginx)]
+        x, y = [max(r["peak_bytes"] for r in items) / 1048576 for items in (go, nginx)]
+        lines.append(
+            f"| {mode} | {a:,.0f} | {b:,.0f} | {delta} | {p:.2f} | {q:.2f} | {x:.1f} | {y:.1f} |"
+        )
+    return lines + ["", "## Trial medians", ""]
+
+
+def detail(key, items, prior):
+    mode, engine = key
+
+    def mid(field):
+        return median(r[field] for r in items)
+
+    good = all(map(passed, items))
+    change = ""
+    if prior:
+
+        def delta(field, fn=median):
+            old = fn(r[field] for r in prior[key])
+            new = fn(r[field] for r in items)
+            return f"{new / old - 1:+.1%}" if good and old else ""
+
+        speed = "" if mode.startswith("hold") else delta("rate")
+        change = f" {speed} | {delta('p99_us')} | {delta('peak_bytes', max)} |"
+    rate = f"{mid('rate'):,.0f}" if not mode.startswith("hold") else "idle"
+    event = f"{mid('first_p99_us') / 1000:.2f}" if mode == "events" else ""
+    errors = sum(r["errors"] for r in items)
+    peak = max(r["peak_bytes"] for r in items) / 1048576
+    status = "" if good else " FAIL"
+    return f"| {mode} | {engine} | {items[0]['clients']} | {rate} | {mid('p50_us') / 1000:.2f} | {mid('p99_us') / 1000:.2f} | {event} | {peak:.1f} | {errors}{status} |{change}"
+
+
 def render(folder, baseline=None):
     plan, host, rows = load(folder)
     prior = {}
     if baseline:
         prev, machine, data = load(baseline)
-        if (
-            any(
-                prev[k] != plan[k]
-                for k in ("seconds", "repeat", "image", "cases", "workload")
-            )
-            or machine != host
-        ):
-            raise ValueError(
-                "Use matching trials, workloads, duration, image and host metadata"
-            )
+        check_plan(plan, prev)
+        if machine != host:
+            raise ValueError("Use matching host metadata")
+        if not all(map(passed, data)):
+            raise ValueError("Baseline contains failed samples")
         prior = group(data)
     fields = list(dict.fromkeys(key for row in rows for key in row if key != "kind"))
     with (folder / "results.csv").open("w") as f:
-        writer = csv.DictWriter(f, fields, extrasaction="ignore")
+        writer = csv.DictWriter(f, fields, extrasaction="ignore", lineterminator="\n")
         writer.writeheader()
         writer.writerows(rows)
     lines = [
@@ -82,38 +165,23 @@ def render(folder, baseline=None):
         f"Run {plan['started']} at `{plan['commit']}`"
         + (" with local changes." if plan["dirty"] else "."),
         f"{host['arch']}, {host['cpus']} host CPUs, Docker {host['docker']}. Each proxy uses two CPUs.",
-        f"{plan['repeat']} trial(s) of {plan['seconds']} seconds per proxy. Values are medians across trials, with total errors and maximum sampled memory.",
+        f"Trials per proxy: {plan['repeat']}. Timed workloads run for {plan['seconds']} s. Churn uses 15,000 fresh TLS connections. Values are medians across trials, with total errors and maximum sampled memory.",
         "",
     ]
+    lines += summary(rows)
     if prior:
-        lines += [f"Rate changes use {prev['started']} as the baseline.", ""]
+        lines += [
+            f"Changes compare each proxy to its own results from {prev['started']}. Lower p99 and peak memory are better.",
+            "",
+        ]
     lines += [
-        "| Workload | Proxy | Clients | Verified/s | p50 ms | p99 ms | First event p99 ms | Peak MiB | Errors | Change |",
-        "|---|---|---:|---:|---:|---:|---:|---:|---:|---:|",
+        "| Workload | Proxy | Clients | Verified/s | p50 ms | p99 ms | First event p99 ms | Peak MiB | Errors |"
+        + (" Rate change | p99 change | Peak change |" if prior else ""),
+        "|---|---|---:|---:|---:|---:|---:|---:|---:|"
+        + ("---:|---:|---:|" if prior else ""),
     ]
     for key, items in group(rows).items():
-        mode, engine = key
-
-        def mid(field):
-            return median(r[field] for r in items)
-
-        good = all(map(passed, items))
-        change = ""
-        if (
-            not mode.startswith("hold")
-            and prior
-            and good
-            and all(map(passed, prior[key]))
-        ):
-            change = f"{mid('rate') / median(r['rate'] for r in prior[key]) - 1:+.1%}"
-        rate = f"{mid('rate'):,.0f}" if not mode.startswith("hold") else "idle"
-        event = f"{mid('first_p99_us') / 1000:.2f}" if mode == "events" else ""
-        errors = sum(r["errors"] for r in items)
-        peak = max(r["peak_bytes"] for r in items) / 1048576
-        status = "" if good else " FAIL"
-        lines.append(
-            f"| {mode} | {engine} | {items[0]['clients']} | {rate} | {mid('p50_us') / 1000:.2f} | {mid('p99_us') / 1000:.2f} | {event} | {peak:.1f} | {errors}{status} | {change} |"
-        )
+        lines.append(detail(key, items, prior))
     (folder / ("comparison.md" if prior else "report.md")).write_text(
         "\n".join(lines) + "\n"
     )

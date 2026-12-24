@@ -15,21 +15,21 @@ import tempfile
 from pathlib import Path
 
 sys.dont_write_bytecode = True
-from report import load, render
+from report import check_plan, load, passed, record, record_path, render
 
 ROOT = Path(__file__).resolve().parent
-CASES = dict(
-    tls=512,
-    http=64,
-    api=128,
-    upload=16,
-    download=16,
-    events=32,
-    churn=16,
-    tcp=1000,
-    udp=256,
-    hold=10000,
-)
+CASES = {
+    "tls": 512,
+    "http": 64,
+    "api": 128,
+    "upload": 16,
+    "download": 16,
+    "events": 32,
+    "churn": 16,
+    "tcp": 1000,
+    "udp": 256,
+    "hold": 10000,
+}
 
 
 DEFAULTS = list(CASES)
@@ -54,12 +54,12 @@ def build(folder, host):
     )
     for name in ["worker.py", "nginx.conf"]:
         (folder / name).write_bytes((ROOT / name).read_bytes())
-    return dict(
-        arch=arch,
-        go=output("go", "version"),
-        build="CGO_ENABLED=0 go build -trimpath",
-        binary_sha256=hashlib.sha256((folder / "app").read_bytes()).hexdigest(),
-    )
+    return {
+        "arch": arch,
+        "go": output("go", "version"),
+        "build": "CGO_ENABLED=0 go build -trimpath",
+        "binary_sha256": hashlib.sha256((folder / "app").read_bytes()).hexdigest(),
+    }
 
 
 @contextlib.contextmanager
@@ -77,7 +77,7 @@ def command(folder, host):
         sp.run(["ssh", host, f"rm -rf -- {remote}"], check=True)
 
 
-def run(args):
+def run(args, baseline):
     if not args.host and platform.system() != "Linux":
         raise ValueError("Use --host USER@HOST to run on a Linux Docker host")
     if args.host and not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.@-]*", args.host):
@@ -91,6 +91,17 @@ def run(args):
     workload = hashlib.sha256()
     for name in ("driver.go", "fixture.go", "nginx.conf", "worker.py"):
         workload.update((ROOT / name).read_bytes())
+    if args.compare:
+        check_plan(
+            {
+                "workload": workload.hexdigest(),
+                "image": image,
+                "cases": cases,
+                "seconds": args.seconds,
+                "repeat": args.repeat,
+            },
+            baseline,
+        )
     timestamp = datetime.datetime.now(datetime.timezone.utc).strftime(
         "%Y%m%dT%H%M%S.%fZ"
     )
@@ -117,25 +128,30 @@ def run(args):
         with (
             command(folder, args.host) as cmd,
             (dest / "samples.jsonl").open("x") as samples,
+            sp.Popen(cmd, cwd=folder, text=True, stdout=sp.PIPE) as proc,
         ):
-            with sp.Popen(cmd, cwd=folder, text=True, stdout=sp.PIPE) as proc:
-                for line in proc.stdout:
-                    row = json.loads(line)
-                    if row["kind"] == "start":
+            for line in proc.stdout:
+                row = json.loads(line)
+                if row["kind"] == "start":
+                    print(
+                        f"Trial {row['trial']}  {row['mode']}  {row['engine']}",
+                        flush=True,
+                    )
+                else:
+                    samples.write(line)
+                    samples.flush()
+                    if row["kind"] == "sample":
+                        result = (
+                            f"{row['verified']:,} verified"
+                            if row["mode"].startswith("hold")
+                            else f"{row['rate']:,.0f}/s"
+                        )
                         print(
-                            f"Trial {row['trial']}  {row['mode']}  {row['engine']}",
+                            f"  {result}  p99 {row['p99_us'] / 1000:.2f} ms  {row['errors']} errors",
                             flush=True,
                         )
-                    else:
-                        samples.write(line)
-                        samples.flush()
-                        if row["kind"] == "sample":
-                            print(
-                                f"  {row['rate']:,.0f}/s  p99 {row['p99_us'] / 1000:.2f} ms  {row['errors']} errors",
-                                flush=True,
-                            )
-                if proc.wait():
-                    raise RuntimeError(f"Run incomplete. Raw samples kept in {dest}")
+            if proc.wait():
+                raise RuntimeError(f"Run incomplete. Raw samples kept in {dest}")
     return dest
 
 
@@ -143,7 +159,11 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--host", help="SSH destination for the Linux Docker host")
     parser.add_argument(
-        "--cases", nargs="+", choices=CASES, help="Run selected workloads"
+        "--cases",
+        nargs="+",
+        choices=CASES,
+        metavar="CASE",
+        help="Choose from " + ", ".join(CASES) + ". The default excludes hold50k.",
     )
     parser.add_argument(
         "--seconds", type=int, help="Seconds per proxy and case (default 10)"
@@ -155,10 +175,30 @@ def main():
         "--report", type=Path, help="Read a saved run without starting containers"
     )
     parser.add_argument("--compare", type=Path, help="Compare with a saved run")
+    parser.add_argument(
+        "--record",
+        metavar="NAME",
+        help="Save a passing run under bench/records/NAME for Git",
+    )
     args = parser.parse_args()
+    if args.report and (
+        args.host or args.cases or args.seconds is not None or args.repeat is not None
+    ):
+        parser.error(
+            "--report reads saved settings. Omit --host, --cases, --seconds and --repeat."
+        )
+    if args.cases and len(set(args.cases)) != len(args.cases):
+        parser.error("Use --repeat to repeat workloads")
     try:
+        baseline = None
+        if args.record is not None:
+            record_path(ROOT / "records", args.record)
         if args.compare and not args.report:
-            plan, _, _ = load(args.compare)
+            plan, _, samples = load(args.compare)
+            baseline = plan
+
+            if not all(map(passed, samples)):
+                parser.error("Baseline contains failed samples")
             args.cases = args.cases or list(plan["cases"])
             if any(name not in CASES for name in args.cases):
                 parser.error("Baseline contains unknown workloads")
@@ -172,9 +212,13 @@ def main():
             args.repeat = 2
         if not 1 <= args.seconds <= 300 or not 1 <= args.repeat <= 10:
             parser.error("Use 1 to 300 seconds and 1 to 10 trials")
-        dest = args.report or run(args)
-        ok = render(dest, args.compare)
+        dest = args.report or run(args, baseline)
+        ok = render(dest)
+        if args.compare:
+            ok = render(dest, args.compare)
         print("Report", dest / ("comparison.md" if args.compare else "report.md"))
+        if ok and args.record:
+            print("Recorded", record(dest, ROOT / "records", args.record))
         return 0 if ok else 1
     except (
         KeyError,

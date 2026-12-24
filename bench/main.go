@@ -53,21 +53,23 @@ func streamResponse(h *fasthttp.ResponseHeader) bool {
 	return h.ContentLength() < 0 || h.ContentLength() > 65536
 }
 
+// proxyServer shares streaming settings between the lab and local correctness tests.
+func proxyServer(handler fasthttp.RequestHandler) *fasthttp.Server {
+	return &fasthttp.Server{
+		Handler:               handler,
+		StreamRequestBody:     true,
+		MaxRequestBodySize:    65536,
+		Concurrency:           2048,
+		NoDefaultServerHeader: true,
+		IdleTimeout:           time.Minute,
+	}
+}
+
 // serveProxy isolates the experimental server from the shipping ingress binary.
 func serveProxy() {
 	handler := forwarder("backend:7000")
-	server := func() *fasthttp.Server {
-		return &fasthttp.Server{
-			Handler:               handler,
-			StreamRequestBody:     true,
-			MaxRequestBodySize:    65536,
-			Concurrency:           2048,
-			NoDefaultServerHeader: true,
-			IdleTimeout:           time.Minute,
-		}
-	}
-	go func() { log.Fatal(server().ListenAndServe(":8080")) }()
-	log.Fatal(server().ListenAndServeTLS(":8443", "/cert/cert.pem", "/cert/key.pem"))
+	go func() { log.Fatal(proxyServer(handler).ListenAndServe(":8080")) }()
+	log.Fatal(proxyServer(handler).ListenAndServeTLS(":8443", "/cert/cert.pem", "/cert/key.pem"))
 }
 
 // main only accepts roles on the private benchmark network.
