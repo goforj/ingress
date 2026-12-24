@@ -2,8 +2,10 @@
 package main
 
 import (
+	"io"
 	"log"
 	"os"
+	"sync"
 	"time"
 
 	"github.com/valyala/fasthttp"
@@ -37,14 +39,23 @@ func forwarder(addr string) fasthttp.RequestHandler {
 		req.SetHost(addr)
 		req.Header.Del("Connection")
 		// Keep small replies pooled. Unknown lengths include event streams that must flush before EOF.
-		ctx.Response.StreamBody = true
-		ctx.Response.StreamBodyIf = streamResponse
-		if err := upstream.Do(req, &ctx.Response); err != nil {
+		resp := fasthttp.AcquireResponse()
+		resp.StreamBody = true
+		resp.StreamBodyIf = streamResponse
+		if err := upstream.Do(req, resp); err != nil {
+			fasthttp.ReleaseResponse(resp)
 			ctx.Error("backend unavailable", 502)
 			return
 		}
-		ctx.Response.Header.Del("Connection")
-		ctx.Response.ImmediateHeaderFlush = ctx.Response.IsBodyStream()
+		resp.Header.Del("Connection")
+		if !resp.IsBodyStream() {
+			resp.CopyTo(&ctx.Response)
+			fasthttp.ReleaseResponse(resp)
+			return
+		}
+		resp.Header.CopyTo(&ctx.Response.Header)
+		ctx.Response.SetBodyStream(&responseStream{resp.BodyStream(), resp}, resp.Header.ContentLength())
+		ctx.Response.ImmediateHeaderFlush = true
 	}
 }
 
@@ -88,4 +99,28 @@ func main() {
 	default:
 		log.Fatal("expected backend, proxy or client")
 	}
+}
+
+// responseStream owns the upstream response until the downstream writer finishes.
+type responseStream struct {
+	io.Reader
+	response *fasthttp.Response
+}
+
+// Close releases the upstream connection even when the downstream client disconnects.
+func (s *responseStream) Close() error {
+	fasthttp.ReleaseResponse(s.response)
+	return nil
+}
+
+// SupportsBodyWriteTo allows the chunk encoder to use the same reader with a larger buffer.
+func (s *responseStream) SupportsBodyWriteTo() bool { return true }
+
+var streamBuffers = sync.Pool{New: func() any { return new([32768]byte) }}
+
+// WriteTo forwards each available read immediately so small events never wait for a full buffer.
+func (s *responseStream) WriteTo(w io.Writer) (int64, error) {
+	buf := streamBuffers.Get().(*[32768]byte)
+	defer streamBuffers.Put(buf)
+	return io.CopyBuffer(w, s.Reader, buf[:])
 }

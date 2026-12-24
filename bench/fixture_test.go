@@ -113,3 +113,42 @@ func TestLatencyBuckets(t *testing.T) {
 		t.Fatal("unexpected percentiles")
 	}
 }
+
+// TestStreamCopy verifies that large chunks survive framing and failed writes stop upstream reads.
+func TestStreamCopy(t *testing.T) {
+	for _, size := range []int{-1, len(payload)} {
+		resp := fasthttp.AcquireResponse()
+		resp.SetBodyStream(bytes.NewReader(payload), size)
+		var out fasthttp.Response
+		stream := &responseStream{resp.BodyStream(), resp}
+		if !stream.SupportsBodyWriteTo() {
+			t.Fatal("stream must opt into chunked WriteTo")
+		}
+		out.SetBodyStream(stream, size)
+		var wire bytes.Buffer
+		w := bufio.NewWriter(&wire)
+		if err := out.Write(w); err != nil {
+			t.Fatal(err)
+		}
+		if err := w.Flush(); err != nil {
+			t.Fatal(err)
+		}
+		res, err := http.ReadResponse(bufio.NewReader(&wire), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		data, err := io.ReadAll(res.Body)
+		res.Body.Close()
+		if err != nil || !bytes.Equal(data, payload) {
+			t.Fatalf("size %d received %d bytes, error %v", size, len(data), err)
+		}
+	}
+	src := bytes.NewReader(payload)
+	stream := &responseStream{Reader: io.LimitReader(src, int64(len(payload)))}
+	r, w := io.Pipe()
+	r.Close()
+	defer w.Close()
+	if n, err := stream.WriteTo(w); err != io.ErrClosedPipe || n != 0 || src.Len() == 0 {
+		t.Fatalf("unexpected failed copy: %d bytes, %v, %d unread", n, err, src.Len())
+	}
+}
