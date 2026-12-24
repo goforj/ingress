@@ -2,6 +2,18 @@
 
 Run one NGINX container for multiple Docker Projects. NGINX terminates TLS, obtains and renews certificates through ACME, and proxies HTTP and WebSocket requests. The Go CLI runs on demand through `docker exec`. The container needs no Docker socket.
 
+## Install the image
+
+Download the [v0.1.0 release](https://github.com/goforj/ingress/releases/tag/v0.1.0) on the Docker host. These public archives work without a registry login. Use `arm64` for Linux ARM64 or `amd64` for Linux x86-64.
+
+```sh
+arch=amd64
+release=https://github.com/goforj/ingress/releases/download/v0.1.0
+curl -fLO "$release/ingress-$arch.tar.gz"
+curl -fsSL "$release/SHA256SUMS" | grep " ingress-$arch.tar.gz$" | sha256sum -c - &&
+  docker load -i "ingress-$arch.tar.gz"
+```
+
 ## Serve an App
 
 Use a Linux Docker host with ports 80 and 443 available. Point your domain at the host and allow inbound TCP on both ports. Registration uses the Let's Encrypt production directory by default and accepts its [subscriber agreement](https://letsencrypt.org/repository/). Use a domain you control.
