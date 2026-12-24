@@ -1,0 +1,148 @@
+package main
+
+import (
+	"bytes"
+	"io"
+	"net"
+	"net/netip"
+	"runtime"
+	"testing"
+	"time"
+)
+
+// TestUDPReplacement keeps clients open while the relay changes targets.
+func TestUDPReplacement(t *testing.T) {
+	large := 32000
+	if runtime.GOOS == "darwin" {
+		large = 8192
+	}
+	listen := func() *net.UDPConn {
+		c, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { c.Close() })
+		return c
+	}
+	r := relay{front: listen(), clients: make(map[netip.AddrPort]*session)}
+	clients := []*net.UDPConn{listen(), listen()}
+	done := make(chan error, 1)
+	go func() { done <- r.serveUDP() }()
+	for _, server := range []*net.UDPConn{listen(), listen()} {
+		r.update(server.LocalAddr().(*net.UDPAddr).AddrPort())
+		buf := make([]byte, 65535)
+		for i := range 150 {
+			client := clients[i%2]
+			msg := bytes.Repeat([]byte{byte(i)}, []int{0, 64, 1500, large}[i%4])
+			if _, err := client.WriteToUDP(msg, r.front.LocalAddr().(*net.UDPAddr)); err != nil {
+				t.Fatal(err)
+			}
+			server.SetReadDeadline(time.Now().Add(time.Second))
+			n, from, err := server.ReadFromUDP(buf)
+			if err != nil || !bytes.Equal(buf[:n], msg) {
+				t.Fatalf("forward packet=%d: %v", i, err)
+			}
+			if _, err := server.WriteToUDP(buf[:n], from); err != nil {
+				t.Fatal(err)
+			}
+			client.SetReadDeadline(time.Now().Add(time.Second))
+			n, _, err = client.ReadFromUDP(buf)
+			if err != nil || !bytes.Equal(buf[:n], msg) {
+				t.Fatalf("reply packet=%d: %v", i, err)
+			}
+		}
+	}
+	r.front.Close()
+	<-done
+	r.update(r.front.LocalAddr().(*net.UDPAddr).AddrPort())
+}
+
+// TestHalfClose checks protocols where the backend replies only after request EOF.
+func TestHalfClose(t *testing.T) {
+	listen := func() *net.TCPListener {
+		l, err := net.ListenTCP("tcp4", &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { l.Close() })
+		l.SetDeadline(time.Now().Add(2 * time.Second))
+		return l
+	}
+	front, backend := listen(), listen()
+	client, err := net.DialTCP("tcp4", nil, front.Addr().(*net.TCPAddr))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+	client.SetDeadline(time.Now().Add(2 * time.Second))
+	in, err := front.AcceptTCP()
+	if err != nil {
+		t.Fatal(err)
+	}
+	go tunnel(in, backend.Addr().(*net.TCPAddr).AddrPort())
+	server, err := backend.AcceptTCP()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer server.Close()
+	server.SetDeadline(time.Now().Add(2 * time.Second))
+	for _, pair := range [][2]*net.TCPConn{{client, server}, {server, client}} {
+		if _, err := pair[0].Write([]byte("payload")); err != nil {
+			t.Fatal(err)
+		}
+		if err := pair[0].CloseWrite(); err != nil {
+			t.Fatal(err)
+		}
+		if got, err := io.ReadAll(pair[1]); err != nil || string(got) != "payload" {
+			t.Fatalf("got %q, err %v", got, err)
+		}
+	}
+}
+
+// TestIdleSessionRecovery checks that quiet clients release resources and can return from the same address.
+func TestIdleSessionRecovery(t *testing.T) {
+	listen := func() *net.UDPConn {
+		c, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { c.Close() })
+		return c
+	}
+	server, client := listen(), listen()
+	r := relay{front: listen(), clients: make(map[netip.AddrPort]*session)}
+	r.update(server.LocalAddr().(*net.UDPAddr).AddrPort())
+	src := client.LocalAddr().(*net.UDPAddr).AddrPort()
+	defer r.update(src)
+	for i := 0; i < 2; i++ {
+		r.send(src, []byte{byte(i)})
+		var data [1]byte
+		server.SetReadDeadline(time.Now().Add(time.Second))
+		n, peer, err := server.ReadFromUDP(data[:])
+		if err != nil || n != 1 || data[0] != byte(i) {
+			t.Fatalf("upstream %d: %v", i, err)
+		}
+		if _, err := server.WriteToUDP(data[:], peer); err != nil {
+			t.Fatal(err)
+		}
+		client.SetReadDeadline(time.Now().Add(time.Second))
+		if n, err = client.Read(data[:]); err != nil || n != 1 || data[0] != byte(i) {
+			t.Fatalf("client %d: %v", i, err)
+		}
+		if i == 0 {
+			until := time.Now().Add(idle + time.Second)
+			for {
+				r.mu.Lock()
+				count := len(r.clients)
+				r.mu.Unlock()
+				if count == 0 {
+					break
+				}
+				if time.Now().After(until) {
+					t.Fatal("session retained after idle timeout")
+				}
+				time.Sleep(10 * time.Millisecond)
+			}
+		}
+	}
+}

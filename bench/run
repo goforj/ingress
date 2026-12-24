@@ -1,0 +1,191 @@
+#!/usr/bin/env python3
+"""Run the isolated ingress lab or regenerate a report from recorded samples."""
+
+import argparse
+import contextlib
+import datetime
+import hashlib
+import json
+import os
+import platform
+import re
+import subprocess as sp
+import sys
+import tempfile
+from pathlib import Path
+
+sys.dont_write_bytecode = True
+from report import load, render
+
+ROOT = Path(__file__).resolve().parent
+CASES = dict(
+    tls=512,
+    http=64,
+    api=128,
+    upload=16,
+    download=16,
+    events=32,
+    churn=16,
+    tcp=1000,
+    udp=256,
+    hold=10000,
+)
+
+
+DEFAULTS = list(CASES)
+CASES["hold50k"] = 50000
+
+
+def output(*args):
+    return sp.check_output(args, cwd=ROOT, text=True).strip()
+
+
+def build(folder, host):
+    machine = output("ssh", host, "uname -m") if host else platform.machine()
+    arch = {"x86_64": "amd64", "aarch64": "arm64", "arm64": "arm64"}.get(machine)
+    if not arch:
+        raise ValueError(f"Unsupported Docker host architecture {machine}")
+    env = dict(os.environ, GOOS="linux", GOARCH=arch, CGO_ENABLED="0", GOWORK="off")
+    sp.run(
+        ["go", "build", "-mod=readonly", "-trimpath", "-o", folder / "app", "."],
+        env=env,
+        cwd=ROOT,
+        check=True,
+    )
+    for name in ["worker.py", "nginx.conf"]:
+        (folder / name).write_bytes((ROOT / name).read_bytes())
+    return dict(
+        arch=arch,
+        go=output("go", "version"),
+        build="CGO_ENABLED=0 go build -trimpath",
+        binary_sha256=hashlib.sha256((folder / "app").read_bytes()).hexdigest(),
+    )
+
+
+@contextlib.contextmanager
+def command(folder, host):
+    if not host:
+        yield ["python3", "-u", "worker.py"]
+        return
+    remote = output("ssh", host, "mktemp -d /tmp/ingress-bench.XXXXXXXXXX")
+    if not re.fullmatch(r"/tmp/ingress-bench\.[A-Za-z0-9]{10}", remote):
+        raise ValueError("Unexpected remote scratch directory")
+    try:
+        sp.run(["scp", "-q", *folder.iterdir(), f"{host}:{remote}/"], check=True)
+        yield ["ssh", host, f"cd {remote} && python3 -u worker.py"]
+    finally:
+        sp.run(["ssh", host, f"rm -rf -- {remote}"], check=True)
+
+
+def run(args):
+    if not args.host and platform.system() != "Linux":
+        raise ValueError("Use --host USER@HOST to run on a Linux Docker host")
+    if args.host and not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.@-]*", args.host):
+        raise ValueError("Use an SSH host or alias")
+    cases = {name: CASES[name] for name in args.cases or DEFAULTS}
+    image = next(
+        line.split()[1]
+        for line in (ROOT.parent / "Dockerfile").read_text().splitlines()
+        if line.startswith("FROM nginx:")
+    )
+    workload = hashlib.sha256()
+    for name in ("driver.go", "fixture.go", "nginx.conf", "worker.py"):
+        workload.update((ROOT / name).read_bytes())
+    timestamp = datetime.datetime.now(datetime.timezone.utc).strftime(
+        "%Y%m%dT%H%M%S.%fZ"
+    )
+    dest = ROOT / "results" / timestamp
+    dest.mkdir(parents=True)
+    print(f"Recording {dest}", flush=True)
+    with tempfile.TemporaryDirectory() as tmp:
+        folder = Path(tmp)
+        plan = dict(
+            schema=1,
+            workload=workload.hexdigest(),
+            started=timestamp,
+            image=image,
+            cases=cases,
+            seconds=args.seconds,
+            repeat=args.repeat,
+            commit=output("git", "rev-parse", "HEAD"),
+            dirty=bool(output("git", "status", "--porcelain", "--", ".")),
+            **build(folder, args.host),
+        )
+        data = json.dumps(plan, indent=2) + "\n"
+        (folder / "plan.json").write_text(data)
+        (dest / "plan.json").write_text(data)
+        with (
+            command(folder, args.host) as cmd,
+            (dest / "samples.jsonl").open("x") as samples,
+        ):
+            with sp.Popen(cmd, cwd=folder, text=True, stdout=sp.PIPE) as proc:
+                for line in proc.stdout:
+                    row = json.loads(line)
+                    if row["kind"] == "start":
+                        print(
+                            f"Trial {row['trial']}  {row['mode']}  {row['engine']}",
+                            flush=True,
+                        )
+                    else:
+                        samples.write(line)
+                        samples.flush()
+                        if row["kind"] == "sample":
+                            print(
+                                f"  {row['rate']:,.0f}/s  p99 {row['p99_us'] / 1000:.2f} ms  {row['errors']} errors",
+                                flush=True,
+                            )
+                if proc.wait():
+                    raise RuntimeError(f"Run incomplete. Raw samples kept in {dest}")
+    return dest
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--host", help="SSH destination for the Linux Docker host")
+    parser.add_argument(
+        "--cases", nargs="+", choices=CASES, help="Run selected workloads"
+    )
+    parser.add_argument(
+        "--seconds", type=int, help="Seconds per proxy and case (default 10)"
+    )
+    parser.add_argument(
+        "--repeat", type=int, help="Trials, alternating proxy order (default 2)"
+    )
+    parser.add_argument(
+        "--report", type=Path, help="Read a saved run without starting containers"
+    )
+    parser.add_argument("--compare", type=Path, help="Compare with a saved run")
+    args = parser.parse_args()
+    try:
+        if args.compare and not args.report:
+            plan, _, _ = load(args.compare)
+            args.cases = args.cases or list(plan["cases"])
+            if any(name not in CASES for name in args.cases):
+                parser.error("Baseline contains unknown workloads")
+            if args.seconds is None:
+                args.seconds = plan["seconds"]
+            if args.repeat is None:
+                args.repeat = plan["repeat"]
+        if args.seconds is None:
+            args.seconds = 10
+        if args.repeat is None:
+            args.repeat = 2
+        if not 1 <= args.seconds <= 300 or not 1 <= args.repeat <= 10:
+            parser.error("Use 1 to 300 seconds and 1 to 10 trials")
+        dest = args.report or run(args)
+        ok = render(dest, args.compare)
+        print("Report", dest / ("comparison.md" if args.compare else "report.md"))
+        return 0 if ok else 1
+    except (
+        KeyError,
+        TypeError,
+        OSError,
+        ValueError,
+        RuntimeError,
+        sp.CalledProcessError,
+    ) as err:
+        parser.exit(1, f"{err}\n")
+
+
+if __name__ == "__main__":
+    sys.exit(main())
