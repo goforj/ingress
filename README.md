@@ -1,0 +1,56 @@
+# GoForj Ingress
+
+Run one NGINX container for multiple Docker Projects. NGINX terminates TLS, obtains and renews certificates through ACME, and proxies HTTP and WebSocket requests. The Go CLI runs on demand through `docker exec`. The container needs no Docker socket.
+
+## Serve an App
+
+Use a Linux Docker host with ports 80 and 443 available. Point your domain at the host and allow inbound TCP on both ports. Registration uses the Let's Encrypt production directory by default and accepts its [subscriber agreement](https://letsencrypt.org/repository/). Use a domain you control.
+
+The example assumes an App container named `shop-app` already listens on port 3000. Replace `shop.example.com` with your domain. Create the shared proxy once.
+
+```sh
+docker run -d --name forj-ingress --restart unless-stopped \
+  -p 80:80 -p 443:443 -v forj-ingress-data:/data \
+  ghcr.io/goforj/ingress:v0.1.0
+```
+
+Connect a separate network for each Project. Use a unique alias on the shared proxy.
+
+```sh
+docker network create shop-ingress
+docker network connect --alias shop-web shop-ingress shop-app
+docker network connect shop-ingress forj-ingress
+docker exec forj-ingress ingress register --project shop \
+  --domain shop.example.com --upstream shop-web:3000
+```
+
+Registration checks the upstream TCP port and waits for NGINX to activate the configuration. Certificate issuance runs asynchronously. Check both the certificate and a public application endpoint.
+
+```sh
+docker exec forj-ingress ingress status --domain shop.example.com
+curl -fsS https://shop.example.com/
+```
+
+## Manage routes
+
+`list` returns JSON. Use `check` with the same arguments as `register` to check ownership before deploying. A Project owns one domain. Registering another name for that Project replaces the previous route. Other Projects cannot claim an owned domain.
+
+```sh
+docker exec forj-ingress ingress list
+docker exec forj-ingress ingress remove --project shop --domain shop.example.com
+docker network disconnect shop-ingress forj-ingress
+```
+
+The management commands require trusted Docker access. Removing a route keeps certificate state and leaves the App running. Keep the data volume private and back it up before replacing the proxy. It contains private keys, ACME account state and route configuration. Keep the same volume and reconnect the Project networks when recreating the proxy.
+
+The proxy expects direct client connections. It replaces inbound forwarding headers with the peer address and request details. The default network resolver is Docker's embedded DNS. For a private ACME server, set `INGRESS_ACME_DIRECTORY` to its HTTPS directory URL and mount the trusted root at `/etc/ingress/ca.pem`.
+
+## Test locally
+
+```sh
+go test ./...
+docker build -t forj-ingress:dev .
+./smoke.sh
+```
+
+The smoke test uses a private ACME server on a temporary Docker network. It publishes no ports.
