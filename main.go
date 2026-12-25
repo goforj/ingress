@@ -165,6 +165,12 @@ func run(args []string) error {
 		return status(r.Domain)
 	}
 	if action == "serve" {
+		if flags.NFlag() != 0 {
+			if flags.NFlag() != 2 || r.Project == "" || *listeners == "" {
+				return errors.New("use serve --project NAME --listeners JSON with native Go ingress")
+			}
+			return serveListeners(r.Project, *listeners)
+		}
 		return serve()
 	}
 	if action != "check" && action != "register" && action != "remove" && action != "list" {
