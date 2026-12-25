@@ -177,18 +177,22 @@ The **experimental pooled GoForj Ingress image** ran against Traefik 3.8.3, Cadd
 
 ### Mixed API and persistent HTTPS
 
-The pooled image skips header cleanup when no connection-specific fields are present. The [before and after comparison](bench/records/headers-after/comparison.md) uses 128 mixed API clients and 512 HTTPS clients. Each proxy ran twice for five seconds per workload, in opposite orders.
+The pooled image returns HTTP/1.1 writers and body buffers to the pool between TLS requests. See the [before and after comparison](bench/records/https-memory-reuse/comparison.md).
+
+Each proxy served 128 mixed API clients and 512 HTTPS clients in separate workloads. The two 6-second trials ran in opposite proxy orders. Rates and p99 latencies are medians. Memory is the highest sample across both trials.
 
 | Metric | GoForj | Traefik | Caddy | NGINX |
 |---|---:|---:|---:|---:|
-| Mixed API, requests/s | 139,796 | 57,680 | 41,755 | 136,474 |
-| Mixed API, p99 (ms) | 2.09 | 7.62 | 7.82 | 1.86 |
-| HTTPS, 1 KiB, requests/s | 112,685 | 50,431 | 38,054 | 114,987 |
-| HTTPS, 1 KiB, p99 (ms) | 6.30 | 21.69 | 23.59 | 5.18 |
+| Mixed API, requests/s | 139,664 | 57,887 | 41,584 | 138,934 |
+| Mixed API, p99 (ms) | 2.00 | 7.62 | 8.15 | 1.59 |
+| Mixed API, peak memory (MiB) | 18.32 | 94.37 | 49.15 | 13.28 |
+| HTTPS, 1 KiB, requests/s | 114,752 | 50,528 | 38,353 | 114,365 |
+| HTTPS, 1 KiB, p99 (ms) | 6.18 | 21.96 | 22.70 | 5.60 |
+| HTTPS, 1 KiB, peak memory (MiB) | 32.99 | 290.06 | 130.47 | 30.80 |
 
 ### Original comparison in operations per second
 
-This run predates the header, redirect and upstream buffer changes. The table shows medians from two trials in opposite proxy orders. Timed workloads ran for three seconds per trial. The fresh TLS test opened 15,000 connections per trial.
+This run predates the header, redirect and buffer changes. The table shows medians from two trials in opposite proxy orders. Timed workloads ran for three seconds per trial. The fresh TLS test opened 15,000 connections per trial.
 
 | Workload | GoForj | Traefik | Caddy | NGINX |
 |---|---:|---:|---:|---:|
@@ -253,6 +257,7 @@ Replace `docker@lab` with your [Linux Docker host](bench/README.md#set-up-the-la
 
 | Question | Recorded evidence |
 |---|---|
+| What changed when GoForj skipped unnecessary header cleanup? | [Mixed API and persistent HTTPS](bench/records/headers-after/comparison.md) |
 | How does the pooled Go image compare with NGINX? | [HTTPS, API, transfers, events, and fresh TLS connections](bench/records/pooled-native-clean/report.md) |
 | How does the standard Go image handle raw connections? | [HTTP redirects, TCP, 10,000 idle connections, and UDP](bench/records/native-transport/report.md) |
 | What changed when we reused the hostname and IP buffer? | [Allocations and garbage collection](bench/records/pooled-profile-after/comparison.md) |

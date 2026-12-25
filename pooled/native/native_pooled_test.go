@@ -10,6 +10,8 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/http/httptrace"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -284,4 +286,58 @@ func TestPooledRedirects(t *testing.T) {
 		t.Fatal(err)
 	}
 	check("GET", "/page")
+}
+
+// TestPooledTLSBufferReuse alternates response sizes so a reused buffer cannot leak a previous client's data.
+func TestPooledTLSBufferReuse(t *testing.T) {
+	e, addr, cfg, _ := pooledTestEdge(t)
+	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, err := io.ReadAll(r.Body)
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		w.Header().Set("Content-Length", strconv.Itoa(len(body)))
+		if _, err := w.Write(body); err != nil {
+			t.Error(err)
+		}
+	}))
+	defer backend.Close()
+	publishFixture(t, e, "echo", backend.Listener.Addr().String())
+	var clients sync.WaitGroup
+	for i := range 8 {
+		clients.Go(func() {
+			client := &http.Client{Transport: &http.Transport{TLSClientConfig: cfg.Clone()}, Timeout: 5 * time.Second}
+			defer client.CloseIdleConnections()
+			trace := &httptrace.ClientTrace{GotConn: func(info httptrace.GotConnInfo) {
+				if !info.Reused {
+					t.Errorf("client %d opened another TLS connection", i)
+				}
+			}}
+			for j, size := range []int{65536, 3, 65537, 1, 8192, 33} {
+				want := strings.Repeat(string(rune('A'+i)), size-1) + strconv.Itoa(j)
+				req, err := http.NewRequest("POST", "https://"+addr+"/", strings.NewReader(want))
+				if err != nil {
+					t.Error(err)
+					return
+				}
+				req.Host = "example.com"
+				if j > 0 {
+					req = req.WithContext(httptrace.WithClientTrace(req.Context(), trace))
+				}
+				resp, err := client.Do(req)
+				if err != nil {
+					t.Error(err)
+					return
+				}
+				got, err := io.ReadAll(resp.Body)
+				resp.Body.Close()
+				if err != nil || resp.ProtoMajor != 1 || resp.StatusCode != 200 || string(got) != want {
+					t.Errorf("client %d request %d: %s %s, got %d bytes, want %d, error %v", i, j, resp.Proto, resp.Status, len(got), size, err)
+					return
+				}
+			}
+		})
+	}
+	clients.Wait()
 }

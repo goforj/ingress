@@ -36,18 +36,24 @@ def snapshot():
         "udp": "UDP echoes",
     }
     divider = "|---|---:|---:|---:|---:|"
+    latest_plan, _, latest = report.load(ROOT / "records/https-memory-reuse")
     lines = [
         "### Mixed API and persistent HTTPS",
         "",
-        "The pooled image skips header cleanup when no connection-specific fields are present. The [before and after comparison](bench/records/headers-after/comparison.md) uses 128 mixed API clients and 512 HTTPS clients. Each proxy ran twice for five seconds per workload, in opposite orders.",
+        "The pooled image returns HTTP/1.1 writers and body buffers to the pool between TLS requests. See the [before and after comparison](bench/records/https-memory-reuse/comparison.md).",
+        "",
+        f"Each proxy served {latest_plan['cases']['api']} mixed API clients and {latest_plan['cases']['tls']} HTTPS clients in separate workloads. The two {latest_plan['seconds']}-second trials ran in opposite proxy orders. Rates and p99 latencies are medians. Memory is the highest sample across both trials.",
         "",
         row("Metric", NAMES.values()),
         divider,
     ]
-    _, _, latest = report.load(ROOT / "records/headers-after")
     current = report.group(latest)
     for mode, name in (("api", "Mixed API"), ("tls", "HTTPS, 1 KiB")):
-        for field, unit in (("rate", "requests/s"), ("p99_us", "p99 (ms)")):
+        for field, unit in (
+            ("rate", "requests/s"),
+            ("p99_us", "p99 (ms)"),
+            ("peak_bytes", "peak memory (MiB)"),
+        ):
             lines.append(
                 row(
                     f"{name}, {unit}",
@@ -58,7 +64,7 @@ def snapshot():
         "",
         "### Original comparison in operations per second",
         "",
-        "This run predates the header, redirect and upstream buffer changes. The table shows medians from two trials in opposite proxy orders. Timed workloads ran for three seconds per trial. The fresh TLS test opened 15,000 connections per trial.",
+        "This run predates the header, redirect and buffer changes. The table shows medians from two trials in opposite proxy orders. Timed workloads ran for three seconds per trial. The fresh TLS test opened 15,000 connections per trial.",
         "",
         row("Workload", NAMES.values()),
         divider,

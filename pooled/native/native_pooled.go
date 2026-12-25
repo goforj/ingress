@@ -72,6 +72,8 @@ func (e *edge) startPooled(s *http.Server) (*fasthttp.Server, error) {
 		return nil, err
 	}
 	f := pooled.Server(e.pooledHandler())
+	// Return writers and body buffers to their pools between TLS requests.
+	f.ReduceMemoryUsage = true
 	f.TLSConfig = s.TLSConfig.Clone()
 	f.ReadTimeout = s.ReadHeaderTimeout
 	f.HeaderReceived = func(*fasthttp.RequestHeader) fasthttp.RequestConfig {
