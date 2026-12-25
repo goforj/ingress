@@ -199,6 +199,32 @@ def table(data):
     return "\n".join(lines)
 
 
+def traffic_errors(series):
+    """Locate affected minutes without copying raw socket addresses into the report."""
+    rows = []
+    for engine, label in zip(ENGINES, LABELS, strict=True):
+        failures = {}
+        for row in series[engine][1:]:
+            for mode, entry in row["traffic"].items():
+                if entry["errors"]:
+                    failures.setdefault(mode, []).append(
+                        (row["minute"], entry["errors"])
+                    )
+        for mode, counts in sorted(failures.items()):
+            total = sum(count for _, count in counts)
+            rows.append(
+                f"| {label} | `{mode}` | {total:,} | {counts[0][0]} | {counts[-1][0]} |"
+            )
+    if not rows:
+        return []
+    return [
+        "## Traffic errors",
+        "The load client recorded these errors. Check `first_error` in the minute samples before attributing a failure to a proxy.",
+        "| Target | Workload | Errors | First minute | Last minute |\n"
+        "|---|---|---:|---:|---:|\n" + "\n".join(rows),
+    ]
+
+
 def report(plan, series):
     minutes = len(series["native"]) - 1
     live = minutes != plan["minutes"]
@@ -227,6 +253,7 @@ def report(plan, series):
         *notes,
         "Each five-minute cycle included a ten-second burst and an upstream switch on both Go images. A switch window must include both backend names. Each later minute must show only the selected name. A certificate renewal counts when the live certificate has a later expiry.",
         "Memory and socket figures are minute samples. The opening and closing memory figures are medians. CPU includes management requests. API latency is the p99 of successful requests in each minute. The driver skips missed ticks when a reply runs late.",
+        *traffic_errors(series),
     ]
     return "\n\n".join(text) + "\n", passed and not live
 
@@ -255,17 +282,20 @@ def save(folder):
     return files["report.md"], passed
 
 
-def record(folder, name):
+def record(folder, name, *, failed=False):
     """Archive only the inputs needed for offline replay and their derived files."""
-    dest = record_path(ARCHIVE, name)
+    root = ARCHIVE.with_name("observations") if failed else ARCHIVE
+    dest = record_path(root, name)
     dest.mkdir(parents=True)
     try:
         shutil.copyfile(folder / "plan.json", dest / "plan.json")
         data = gzip.compress(samples(folder), mtime=0)
         (dest / "samples.jsonl.gz").write_bytes(data)
         text, passed = save(dest)
-        if not passed:
+        if not passed and not failed:
             raise ValueError("Cannot record a failed soak")
+        if passed and failed:
+            raise ValueError("Use --record for a passing soak")
     except BaseException:
         shutil.rmtree(dest)
         raise
@@ -284,10 +314,17 @@ def main():
     modes.add_argument(
         "--record", metavar="NAME", help="Save a passing run under bench/soaks/NAME"
     )
+    modes.add_argument(
+        "--save-failed",
+        metavar="NAME",
+        help="Save a complete failed run under bench/observations/NAME and exit 1",
+    )
     args = parser.parse_args()
     try:
         if args.record is not None:
             content, passed = record(args.folder, args.record), True
+        elif args.save_failed is not None:
+            content, passed = record(args.folder, args.save_failed, failed=True), False
         else:
             content, passed = report(*load(args.folder, args.progress))
     except (KeyError, TypeError, ValueError, OSError, EOFError) as exc:

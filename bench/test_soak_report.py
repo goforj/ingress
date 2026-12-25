@@ -171,6 +171,61 @@ class SoakReplay(unittest.TestCase):
             soak_report.record(self.root, "missing")
         self.assertFalse((root / "missing").exists())
 
+    def test_save_failed_keeps_the_original_verdict_and_error_windows(self):
+        root = self.root / "soaks"
+        dest = self.root / "observations" / "original"
+        with patch.object(soak_report, "ARCHIVE", root):
+            with self.assertRaisesRegex(ValueError, "--record for a passing"):
+                soak_report.record(self.root, "original", failed=True)
+            self.assertFalse(dest.exists())
+            self.rows[9]["traffic"]["api"].update(
+                errors=2, first_error="socket address"
+            )
+            self.rows[14]["traffic"]["api"].update(errors=4)
+            self.rows[14]["traffic"]["events"].update(errors=1)
+            self.rows[15]["traffic"]["api"].update(errors=1)
+            self.write()
+            out = io.StringIO()
+            with (
+                patch.object(
+                    sys,
+                    "argv",
+                    ["soak_report.py", str(self.root), "--save-failed", "original"],
+                ),
+                contextlib.redirect_stdout(out),
+            ):
+                self.assertEqual(soak_report.main(), 1)
+            self.assertEqual(soak_report.samples(dest), self.samples.read_bytes())
+            self.assertEqual((dest / "report.md").read_text(), out.getvalue())
+            self.assertNotIn("socket address", out.getvalue())
+            self.assertIn("| NGINX | `api` | 6 | 1 | 2 |", out.getvalue())
+            self.assertIn("| NGINX | `events` | 1 | 2 | 2 |", out.getvalue())
+            self.assertIn("| GoForj native | `api` | 1 | 3 | 3 |", out.getvalue())
+            self.assertFalse(root.exists())
+            with self.assertRaisesRegex(ValueError, "already exists"):
+                soak_report.record(self.root, "original", failed=True)
+            with self.assertRaisesRegex(ValueError, "Cannot record a failed"):
+                soak_report.record(dest, "passing")
+            self.samples.write_bytes(b"")
+            with self.assertRaisesRegex(ValueError, "complete minutes"):
+                soak_report.record(self.root, "missing", failed=True)
+            self.assertFalse((dest.parent / "missing").exists())
+
+    def test_archived_soaks(self):
+        for root, expected in (
+            (soak_report.ARCHIVE, True),
+            (HERE / "observations", False),
+        ):
+            for folder in root.glob("*/"):
+                if not expected and not (folder / "samples.jsonl.gz").is_file():
+                    continue  # Short trials have their own reader in test_report.py.
+                with self.subTest(folder=folder.name):
+                    self.assertFalse((folder / "samples.jsonl").exists())
+                    files, passed = soak_report.artifacts(folder)
+                    self.assertEqual(passed, expected)
+                    for name, data in files.items():
+                        self.assertEqual((folder / name).read_text(), data)
+
     def run_report(self, *args):
         return subprocess.run(
             [sys.executable, "-B", HERE / "soak_report.py", self.root, *args],

@@ -157,6 +157,12 @@ To save a completed run, use `--record` with a new name. The command rejects inc
 python3 bench/soak_report.py bench/results/four-hours --record four-hours
 ```
 
+For a complete run with failures, use `--save-failed`. It writes the same files to `bench/observations/` and exits with status 1 to preserve the failed verdict. The report lists the first and last affected minutes by workload. Check the `first_error` field in those samples before drawing conclusions about the proxy.
+
+```sh
+python3 bench/soak_report.py bench/results/four-hours --save-failed first-attempt
+```
+
 ## Profile the Go proxy
 
 Use `--profile` to measure the standard Go image after warmup. Combine `--pooled --profile` to profile the pooled image. The runner builds a temporary image with a private Unix socket for the load driver. The regular image has no profiling endpoint.

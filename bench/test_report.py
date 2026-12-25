@@ -291,6 +291,8 @@ class Reports(unittest.TestCase):
         # Preserve failed trials as evidence without admitting them as baselines.
         root = Path(__file__).resolve().parent / "observations"
         for path in root.glob("*/"):
+            if (path / "samples.jsonl.gz").is_file():
+                continue  # test_archived_soaks replays compressed per-minute samples.
             with self.subTest(observation=path.name):
                 dest = self.root / path.name
                 dest.mkdir()
@@ -344,7 +346,9 @@ class Reports(unittest.TestCase):
 
     def test_mismatched_workloads(self):
         plan = report.load(self.sample())[0]
-        for key in ("repeat", "seconds", "image", "cases", "workload"):
+        with self.assertRaisesRegex(ValueError, "driver.*--report.*fresh baseline"):
+            report.check_plan(plan, dict(plan, workload="previous-driver"))
+        for key in ("repeat", "seconds", "image", "cases"):
             with self.assertRaises(ValueError):
                 report.check_plan(plan, dict(plan, **{key: None}))
         with self.assertRaises(ValueError):

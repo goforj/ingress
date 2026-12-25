@@ -102,9 +102,14 @@ def check_plan(plan, prev):
         raise ValueError(
             "Use matching trials and pinned proxies. Record a new baseline for this lineup."
         )
-    if any(
-        prev[k] != plan[k] for k in ("seconds", "repeat", "image", "cases", "workload")
-    ) or list(prev["cases"]) != list(plan["cases"]):
+    if prev["workload"] != plan["workload"]:
+        raise ValueError(
+            "The driver or workload configuration changed. Use --report to replay "
+            "the saved run, or record a fresh baseline without --compare."
+        )
+    if any(prev[k] != plan[k] for k in ("seconds", "repeat", "image", "cases")) or list(
+        prev["cases"]
+    ) != list(plan["cases"]):
         raise ValueError("Use matching trials, workloads, duration and image")
 
 
