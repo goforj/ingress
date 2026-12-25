@@ -7,6 +7,8 @@ import re
 import shutil
 from statistics import median
 
+from proxies import NAMES, engines
+
 
 def load(folder):
     plan = json.loads((folder / "plan.json").read_text())
@@ -15,14 +17,20 @@ def load(folder):
     ]
     hosts = [r for r in records if r["kind"] == "host"]
     rows = [r for r in records if r["kind"] == "sample"]
+    four = plan["schema"] == 2
+    if four and (
+        set(plan.get("controls", {})) != set(NAMES) - {"go"}
+        or plan["controls"]["nginx"] != plan["image"]
+    ):
+        raise ValueError("Missing or inconsistent proxy images")
     expected = {
         (m, e, i + 1)
         for m in plan["cases"]
-        for e in ("go", "nginx")
+        for e in (engines(m) if four else ("go", "nginx"))
         for i in range(plan["repeat"])
     }
     if (
-        plan["schema"] != 1
+        plan["schema"] not in (1, 2)
         or not expected
         or len(hosts) != 1
         or len(rows) != len(expected)
@@ -90,10 +98,79 @@ def record(folder, root, name, baseline=None):
 
 
 def check_plan(plan, prev):
+    if plan.get("controls") != prev.get("controls"):
+        raise ValueError(
+            "Use matching trials and pinned proxies. Record a new baseline for this lineup."
+        )
     if any(
         prev[k] != plan[k] for k in ("seconds", "repeat", "image", "cases", "workload")
     ) or list(prev["cases"]) != list(plan["cases"]):
         raise ValueError("Use matching trials, workloads, duration and image")
+
+
+def matrix(plan, rows):
+    groups = group(rows)
+    variant = "pooled" if plan["pooled"] else "standard"
+    if not plan["native"]:
+        variant = "standalone lab"
+    lines = [
+        f"GoForj build: **{variant}**. "
+        + (
+            "HTTP checks the HTTPS destination and permanent GET redirect (301 for Traefik, 308 for the others)."
+            if plan["native"]
+            else "HTTP verifies cleartext forwarding."
+        ),
+        "",
+    ]
+    if plan["native"]:
+        lines += [f"GoForj image: `{plan['native_image']}`", ""]
+    for key in list(NAMES)[1:]:
+        lines.append(f"- {NAMES[key]}: `{plan['controls'][key]}`")
+    lines += [
+        "",
+        "N/A means the stock Caddy image has no raw TCP or UDP listener. FAIL means a trial failed verification.",
+        "",
+    ]
+    for title, field, scale in (
+        ("Verified operations per second", "rate", 1),
+        ("Total errors", "errors", 1),
+        ("p99 latency in milliseconds", "p99_us", 1000),
+        ("Peak memory in MiB", "peak_bytes", 1048576),
+        ("CPU microseconds per verified operation", "cpu_seconds", 0.000001),
+    ):
+        lines += ["## " + title, ""]
+        if field == "rate" and any(m.startswith("hold") for m in plan["cases"]):
+            lines += ["Idle rows show verified connections after the wait.", ""]
+        lines += [
+            "| Workload | " + " | ".join(NAMES.values()) + " |",
+            "|---|---:|---:|---:|---:|",
+        ]
+        for mode in plan["cases"]:
+            cells = [mode]
+            for engine in NAMES:
+                items = groups.get((mode, engine))
+                if not items:
+                    cells.append("N/A")
+                elif field == "errors":
+                    cells.append(f"{sum(r['errors'] for r in items):,}")
+                elif not all(map(passed, items)):
+                    cells.append("FAIL")
+                elif field == "rate":
+                    key = "verified" if mode.startswith("hold") else "rate"
+                    cells.append(f"{median(r[key] for r in items):,.0f}")
+                else:
+                    aggregate = max if field == "peak_bytes" else median
+                    value = (
+                        aggregate(
+                            r[field] / (r["verified"] if field == "cpu_seconds" else 1)
+                            for r in items
+                        )
+                        / scale
+                    )
+                    cells.append(f"{value:,.2f}")
+            lines.append("| " + " | ".join(cells) + " |")
+        lines.append("")
+    return lines + ["## Trial medians", ""]
 
 
 def summary(rows):
@@ -235,12 +312,15 @@ def render(folder, baseline=None):
         f"Trials per proxy: {plan['repeat']}. Timed workloads run for {plan['seconds']} s. Churn uses 15,000 fresh TLS connections. Values are medians across trials, with total errors and maximum sampled memory.",
         "",
     ]
-    if plan.get("native"):
+    if plan["schema"] == 2:
+        lines += matrix(plan, rows)
+    elif plan.get("native"):
         lines += [
             f"Native Go image ({'pooled' if plan.get('pooled') else 'standard'}) `{plan['native_image']}` against the pinned NGINX lab configuration. HTTP measures verified redirects to HTTPS.",
             "",
         ]
-    lines += summary(rows)
+    if plan["schema"] == 1:
+        lines += summary(rows)
     if prior:
         lines += [
             f"Changes compare each proxy to its own results from {prev['started']}. Lower p99 and peak memory are better.",

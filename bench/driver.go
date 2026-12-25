@@ -100,8 +100,12 @@ func (c *client) exchange(q request, mode string) (time.Duration, error) {
 		return 0, err
 	}
 	defer res.Body.Close()
-	if mode == "redirect" {
-		if res.StatusCode != 308 || res.Header.Get("Location") != "https://fixture.test/" {
+	if mode == "redirect" || mode == "redirect301" {
+		expected := http.StatusPermanentRedirect
+		if mode == "redirect301" {
+			expected = http.StatusMovedPermanently
+		}
+		if res.StatusCode != expected || res.Header.Get("Location") != "https://fixture.test/" {
 			return 0, fmt.Errorf("unexpected redirect %d", res.StatusCode)
 		}
 		_, err := io.Copy(io.Discard, res.Body)
@@ -200,7 +204,7 @@ func runClient() {
 			c.conn, err = d.Dial("udp4", ip+":9000")
 		case "tcp", "hold", "hold50k":
 			c.conn, err = d.Dial("tcp4", ip+":9000")
-		case "http", "redirect":
+		case "http", "redirect", "redirect301":
 			c.conn, err = d.Dial("tcp4", ip+httpPort)
 		default:
 			c.conn, err = tls.DialWithDialer(&d, "tcp4", ip+tlsPort, conf)

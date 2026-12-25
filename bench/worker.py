@@ -12,6 +12,8 @@ import time
 import uuid
 from pathlib import Path
 
+from proxies import control, engines
+
 
 def docker(*args):
     return sp.check_output(["docker", *args], text=True, timeout=180).strip()
@@ -68,6 +70,16 @@ def container(network, role, image, *args, profile=False):
         cmd += ["-v", f"{Path.cwd()}/measure:/measure", "-e", "INGRESS_PROFILE=1"]
     if args == ("native",):
         cmd += ["-v", f"{Path.cwd()}/data:/data", network]
+    elif args and args[0] in ("caddy", "traefik"):
+        filename, config, command = control(*args)
+        Path(filename).write_text(config)
+        cmd += [
+            "-v",
+            f"{Path.cwd()}/{filename}:/{filename}:ro",
+            *command[:2],
+            image,
+            *command[2:],
+        ]
     elif args == ("nginx",):
         cmd += [
             "--entrypoint",
@@ -113,7 +125,7 @@ def container(network, role, image, *args, profile=False):
                     )
             yield name
     finally:
-        docker("rm", "-f", name)
+        docker("rm", "-fv", name)
 
 
 def cpu_times(group):
@@ -153,14 +165,19 @@ def measure(network, plan, engine, mode, clients):
     if profile:
         Path("measure").mkdir(exist_ok=True)
         Path("measure/probe").unlink(missing_ok=True)
-    with container(network, "proxy", image, *args, profile=profile) as proxy:
+    if engine in ("caddy", "traefik"):
+        args = [engine, plan["native"]]
+    proxy_image = plan["controls"].get(engine, image)
+    with container(network, "proxy", proxy_image, *args, profile=profile) as proxy:
         group = cgroup(proxy)
 
         with container(
             network,
             "client",
             image,
-            mode,
+            "redirect301"
+            if plan["native"] and engine == "traefik" and mode == "http"
+            else mode,
             str(clients),
             str(plan["seconds"]),
             *(["native"] if plan.get("native") else []),
@@ -207,7 +224,8 @@ def main():
     image = plan["image"]
     if not Path("/sys/fs/cgroup/cgroup.controllers").exists():
         raise RuntimeError("Run on a Linux Docker host with cgroup v2")
-    docker("pull", image)
+    for pinned in plan["controls"].values():
+        docker("pull", pinned)
     emit(
         kind="host",
         arch=platform.machine(),
@@ -282,9 +300,9 @@ def main():
             )
         with container(network, "backend", image):
             for i in range(plan["repeat"]):
-                engines = ["go", "nginx"] if i % 2 == 0 else ["nginx", "go"]
                 for mode, clients in plan["cases"].items():
-                    for engine in engines:
+                    order = engines(mode)
+                    for engine in reversed(order) if i % 2 else order:
                         if mode == "hold50k":
                             ct = Path("/proc/sys/net/netfilter")
                             if (ct / "nf_conntrack_count").exists() and int(

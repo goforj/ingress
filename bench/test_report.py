@@ -6,6 +6,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
+import proxies
 import report
 import worker
 
@@ -54,6 +55,73 @@ class Reports(unittest.TestCase):
             "".join(json.dumps(r) + "\n" for r in records)
         )
         return folder
+
+    def test_four_proxy_report(self):
+        folder = self.sample(cpu_seconds=0.001)
+        plan, host, original = report.load(folder)
+        plan.update(
+            schema=2,
+            native=True,
+            pooled=True,
+            native_image="test",
+            cases={"events": 2, "udp": 2},
+            controls={"nginx": "fixture", "traefik": "t", "caddy": "c"},
+        )
+        path = folder / "plan.json"
+        path.write_text(json.dumps(plan))
+        rows = [
+            dict(original[0], mode=mode, engine=engine)
+            for mode in plan["cases"]
+            for engine in proxies.engines(mode)
+        ]
+
+        def save(samples):
+            (folder / "samples.jsonl").write_text(
+                "".join(json.dumps(row) + "\n" for row in [host, *samples])
+            )
+
+        save(rows)
+        self.assertTrue(report.render(folder, folder))
+        text = (folder / "comparison.md").read_text()
+        self.assertEqual(
+            text.count("| Workload | GoForj | Traefik | Caddy | NGINX |"), 5
+        )
+        self.assertIn("| events | 20 | 20 | 20 | 20 |", text)
+        self.assertIn("| udp | 20 | 20 | N/A | 20 |", text)
+        self.assertIn("| udp | 25.00 | 25.00 | N/A | 25.00 |", text)
+        save(rows[:-1])
+        with self.assertRaisesRegex(ValueError, "Incomplete"):
+            report.load(folder)
+        rows[1]["errors"] = 1
+        save(rows)
+        self.assertFalse(report.render(folder))
+        self.assertIn(
+            "| events | 20 | FAIL | 20 | 20 |", (folder / "report.md").read_text()
+        )
+        with self.assertRaisesRegex(ValueError, "pinned proxies"):
+            report.check_plan(
+                plan, dict(plan, controls={**plan["controls"], "caddy": "other"})
+            )
+        del plan["controls"]["traefik"]
+        path.write_text(json.dumps(plan))
+        with self.assertRaisesRegex(ValueError, "proxy images"):
+            report.load(folder)
+
+    def test_proxy_modes(self):
+        for mode in ("tcp", "udp", "hold", "hold50k"):
+            self.assertEqual(proxies.engines(mode), ("go", "traefik", "nginx"))
+        for native in (False, True):
+            _, config, _ = proxies.control("caddy", native)
+            self.assertIn("http://:80 {" if native else "http://:8080 {", config)
+            self.assertEqual("redir " in config, native)
+            _, _, args = proxies.control("traefik", native)
+            self.assertIn(
+                "--entrypoints.secure.address=:443"
+                if native
+                else "--entrypoints.secure.address=:8443",
+                args,
+            )
+            self.assertEqual(any("redirections" in a for a in args), native)
 
     def test_native_image_report(self):
         folder = self.sample()

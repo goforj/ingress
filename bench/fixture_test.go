@@ -99,3 +99,30 @@ func TestLatencyBuckets(t *testing.T) {
 		t.Fatal("unexpected percentiles")
 	}
 }
+
+// TestPermanentRedirect checks each proxy's exact permanent GET response and destination.
+func TestPermanentRedirect(t *testing.T) {
+	for _, tc := range []struct {
+		mode, code, target string
+		valid              bool
+	}{
+		{"redirect", "308", "https://fixture.test/", true},
+		{"redirect301", "301", "https://fixture.test/", true},
+		{"redirect", "301", "https://fixture.test/", false},
+		{"redirect301", "308", "https://fixture.test/", false},
+		{"redirect301", "301", "https://wrong.test/", false},
+	} {
+		left, right := net.Pipe()
+		go func() {
+			defer right.Close()
+			io.ReadFull(right, make([]byte, len(get.header)))
+			io.WriteString(right, "HTTP/1.1 "+tc.code+" Redirect\r\nLocation: "+tc.target+"\r\nContent-Length: 0\r\n\r\n")
+		}()
+		c := client{conn: left, reader: bufio.NewReader(left)}
+		_, err := c.exchange(get, tc.mode)
+		left.Close()
+		if (err == nil) != tc.valid {
+			t.Fatalf("%+v: %v", tc, err)
+		}
+	}
+}
