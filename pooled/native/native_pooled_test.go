@@ -249,9 +249,8 @@ func TestPooledRedirects(t *testing.T) {
 		t.Fatal(err)
 	}
 	handler := e.redirectHandler(plain)
-	check := func(method, path string) {
+	check := func(host, method, path string) {
 		t.Helper()
-		const host = "EXAMPLE.COM.:80"
 		req := httptest.NewRequest(method, path, nil)
 		req.Host = host
 		want := httptest.NewRecorder()
@@ -271,11 +270,17 @@ func TestPooledRedirects(t *testing.T) {
 			t.Errorf("%s %s got %s, want %d %v %q", method, path, got.String(), want.Code, want.Header(), want.Body.String())
 		}
 	}
-	for _, path := range []string{"/", "/assets/App_1.0-rc~", "/a%2Fb?x=1&y=2", "/search?q=<tag>", "/.well-known/acme-challenge/missing", "/.well-known/%61cme-challenge/missing"} {
-		check("GET", path)
+	for _, path := range []string{
+		"/", "/assets/App_1.0-rc~", "/a%2Fb?x=1&y=2", "/page?", "/search?q=<tag>",
+		"/posts?q=a+b&sort=asc&quotes=%22", "/search?q=\"'&x=>", "/search?q=café",
+		"/" + strings.Repeat("segment/", 100) + "?a=b&c=d", "/?" + strings.Repeat("&", 600),
+		"/.well-known/acme-challenge/missing?x=1", "/.well-known/%61cme-challenge/missing",
+	} {
+		check("example.com", "GET", path)
+		check("EXAMPLE.COM.:80", "GET", path)
 	}
-	check("HEAD", "/page")
-	check("POST", "/submit")
+	check("example.com", "HEAD", "/page?x=1&y=2")
+	check("example.com", "POST", "/submit?x=y")
 	var bad fasthttp.RequestCtx
 	bad.Request.SetRequestURI("/%zz")
 	handler(&bad)
@@ -285,7 +290,7 @@ func TestPooledRedirects(t *testing.T) {
 	if err := e.publish(nil); err != nil {
 		t.Fatal(err)
 	}
-	check("GET", "/page")
+	check("example.com", "GET", "/page")
 }
 
 // TestPooledTLSBufferReuse alternates response sizes so a reused buffer cannot leak a previous client's data.
@@ -340,4 +345,32 @@ func TestPooledTLSBufferReuse(t *testing.T) {
 		})
 	}
 	clients.Wait()
+}
+
+// BenchmarkPooledRedirect separates handler allocations from network and client overhead.
+func BenchmarkPooledRedirect(b *testing.B) {
+	e := new(edge)
+	if err := e.publish([]route{{Project: "app", Domain: "example.com", Upstream: "app:3000"}}); err != nil {
+		b.Fatal(err)
+	}
+	handler := e.redirectHandler(e)
+	for _, tc := range []struct{ name, target string }{
+		{"root", "/"}, {"path", "/docs/reference/deployments/install"},
+		{"long", "/" + strings.Repeat("section/", 24)}, {"query", "/posts?page=1&limit=10"},
+	} {
+		b.Run(tc.name, func(b *testing.B) {
+			var ctx fasthttp.RequestCtx
+			ctx.Init(new(fasthttp.Request), nil, nil)
+			ctx.Request.Header.SetHost("example.com")
+			ctx.Request.SetRequestURI(tc.target)
+			b.ReportAllocs()
+			for b.Loop() {
+				ctx.Response.Reset()
+				handler(&ctx)
+			}
+			if ctx.Response.StatusCode() != http.StatusPermanentRedirect || string(ctx.Response.Header.Peek("Location")) != "https://example.com"+tc.target {
+				b.Fatal("unexpected redirect")
+			}
+		})
+	}
 }

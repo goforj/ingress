@@ -133,6 +133,12 @@ go -C pooled test -run '^$' -bench '^BenchmarkPeerHeaders$' -benchmem .
 
 Look for zero allocations per operation after warmup. The benchmarks isolate a pipe read, an HTTP copy buffer cycle, and client address formatting. The proxy counters also include connection management and pool misses.
 
+Measure the pooled HTTP/1.1 redirect handler without client or network overhead. The benchmark checks the HTTPS destination for the root, a short path, a longer path and a query string. The four-proxy `http` workload measures the complete request for `GET /`.
+
+```sh
+GOWORK="$PWD/pooled.work" go test -tags pooled -overlay=pooled/overlay.json -run '^TestPooledRedirects$' -bench '^BenchmarkPooledRedirect$' -benchmem -count=3 .
+```
+
 ## Keep or replay a run
 
 The runner prints a new directory under `bench/results/` for every load test. Git ignores these directories. The runner saves the commit, local change flag, compiler, binary hash, workload hash, image digest and settings in `plan.json`. It appends host metadata and completed trials to `samples.jsonl` as the run progresses. Keep both files. You can rebuild the CSV and Markdown offline with Python alone.

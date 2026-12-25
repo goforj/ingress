@@ -21,6 +21,17 @@ def recorded_rates(record, mode, label):
     return row(label, [report.cell(groups[mode, key], "rate") for key in NAMES])
 
 
+def metrics(groups, mode, label, rate_unit):
+    for field, unit in (
+        ("rate", rate_unit),
+        ("p99_us", "p99 (ms)"),
+        ("peak_bytes", "peak memory (MiB)"),
+    ):
+        yield row(
+            f"{label}, {unit}", [report.cell(groups[mode, key], field) for key in NAMES]
+        )
+
+
 def snapshot():
     plan, _, samples = report.load(ROOT / "observations/four-proxy")
     groups = report.group(samples)
@@ -49,17 +60,7 @@ def snapshot():
     ]
     current = report.group(latest)
     for mode, name in (("api", "Mixed API"), ("tls", "HTTPS, 1 KiB")):
-        for field, unit in (
-            ("rate", "requests/s"),
-            ("p99_us", "p99 (ms)"),
-            ("peak_bytes", "peak memory (MiB)"),
-        ):
-            lines.append(
-                row(
-                    f"{name}, {unit}",
-                    [report.cell(current[mode, key], field) for key in NAMES],
-                )
-            )
+        lines.extend(metrics(current, mode, name, "requests/s"))
     lines += [
         "",
         "### Original comparison in operations per second",
@@ -103,18 +104,17 @@ def snapshot():
         "",
         "### HTTP redirects with the pooled listener",
         "",
-        "In a separate [before and after comparison](bench/records/redirect-pooled/comparison.md), 64 clients requested `GET /` over persistent connections. Each proxy ran twice for five seconds per trial. We repeated the test with [20-second trials](bench/records/redirect-sustained/report.md) on the updated build. The client checked the redirect status and HTTPS destination. Requests with query strings or escaped paths still use the standard redirect handler.",
+        "The [redirect comparison](bench/records/plain-scratch/comparison.md) used 64 persistent connections and two six-second trials per proxy. The client requested `GET /` and checked the status and HTTPS destination. The [local handler benchmark](bench/README.md#check-buffer-reuse) covers longer paths and query strings separately.",
         "",
-        row("Redirects per second", NAMES.values()),
+        row("Metric", NAMES.values()),
         divider,
     ]
-    for label, record in (
-        ("Before, 5 s", "redirect-before"),
-        ("After, 5 s", "redirect-pooled"),
-        ("After, 20 s", "redirect-sustained"),
-    ):
-        lines.append(recorded_rates(record, "http", label))
+    for record, label in (("plain-before", "Before"), ("plain-scratch", "After")):
+        _, _, redirects = report.load(ROOT / "records" / record)
+        lines.extend(metrics(report.group(redirects), "http", label, "redirects/s"))
     lines += [
+        "",
+        "Earlier runs measured [the switch to a pooled listener](bench/records/redirect-pooled/comparison.md) and [20-second trials](bench/records/redirect-sustained/report.md). A separate [buffer recycling experiment](bench/records/plain-reuse/comparison.md) used the same redirect handler with aggressive memory reduction enabled.",
         "",
         "### Mixed API and HTTPS with a larger upstream buffer",
         "",

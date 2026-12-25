@@ -3,6 +3,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"crypto/tls"
 	"errors"
@@ -119,36 +120,49 @@ func (e *edge) redirectService(s *http.Server) (func() error, func(context.Conte
 func (e *edge) redirectHandler(plain http.Handler) fasthttp.RequestHandler {
 	fallback := fasthttpadaptor.NewFastHTTPHandler(plain)
 	return func(ctx *fasthttp.RequestCtx) {
-		path := string(ctx.Request.Header.RequestURI())
-		if !simplePath(path) || strings.HasPrefix(path, "/.well-known/acme-challenge/") {
-			if _, err := url.ParseRequestURI(path); err != nil {
+		target := ctx.Request.Header.RequestURI()
+		path, query, _ := bytes.Cut(target, []byte("?"))
+		if !simplePath(path) || !asciiQuery(query) || bytes.HasPrefix(path, []byte("/.well-known/acme-challenge/")) {
+			if _, err := url.ParseRequestURI(string(target)); err != nil {
 				ctx.Error("Bad Request", http.StatusBadRequest)
 				return
 			}
 			fallback(ctx)
 			return
 		}
-		host := hostName(string(ctx.Request.Header.Host()))
-		if e.current.Load().hosts[host] == nil {
-			fallback(ctx)
-			return
+		hosts := e.current.Load().hosts
+		host := ctx.Request.Header.Host()
+		if hosts[string(host)] == nil {
+			host = []byte(hostName(string(host)))
+			if hosts[string(host)] == nil {
+				fallback(ctx)
+				return
+			}
 		}
-		location := "https://" + host + path
+		// SetBytesV copies the location, so the scratch space can also escape the link.
+		var buf [512]byte
+		location := append(buf[:0], "https://"...)
+		location = append(location, host...)
+		location = append(location, target...)
 		ctx.SetStatusCode(http.StatusPermanentRedirect)
-		ctx.Response.Header.Set("Location", location)
+		ctx.Response.Header.SetBytesV("Location", location)
 		if ctx.IsGet() || ctx.IsHead() {
 			ctx.SetContentType("text/html; charset=utf-8")
 		}
 		if ctx.IsGet() {
 			ctx.WriteString(`<a href="`)
-			ctx.WriteString(location)
+			if len(query) == 0 {
+				ctx.Write(location)
+			} else {
+				ctx.Write(fasthttp.AppendHTMLEscapeBytes(buf[:0], ctx.Response.Header.Peek("Location")))
+			}
 			ctx.WriteString("\">Permanent Redirect</a>.\n\n")
 		}
 	}
 }
 
 // simplePath limits direct HTML output to unreserved URL characters and slashes.
-func simplePath(path string) bool {
+func simplePath(path []byte) bool {
 	if len(path) == 0 || path[0] != '/' {
 		return false
 	}
@@ -158,6 +172,16 @@ func simplePath(path string) bool {
 			continue
 		}
 		return false
+	}
+	return true
+}
+
+// asciiQuery leaves non-ASCII escaping and malformed targets to the standard redirect handler.
+func asciiQuery(query []byte) bool {
+	for _, c := range query {
+		if c < 0x21 || c > 0x7e {
+			return false
+		}
 	}
 	return true
 }

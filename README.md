@@ -222,13 +222,18 @@ The client used 512 persistent TLS 1.3 connections to fetch 1 KiB responses over
 
 ### HTTP redirects with the pooled listener
 
-In a separate [before and after comparison](bench/records/redirect-pooled/comparison.md), 64 clients requested `GET /` over persistent connections. Each proxy ran twice for five seconds per trial. We repeated the test with [20-second trials](bench/records/redirect-sustained/report.md) on the updated build. The client checked the redirect status and HTTPS destination. Requests with query strings or escaped paths still use the standard redirect handler.
+The [redirect comparison](bench/records/plain-scratch/comparison.md) used 64 persistent connections and two six-second trials per proxy. The client requested `GET /` and checked the status and HTTPS destination. The [local handler benchmark](bench/README.md#check-buffer-reuse) covers longer paths and query strings separately.
 
-| Redirects per second | GoForj | Traefik | Caddy | NGINX |
+| Metric | GoForj | Traefik | Caddy | NGINX |
 |---|---:|---:|---:|---:|
-| Before, 5 s | 218,336 | 147,034 | 150,242 | 410,186 |
-| After, 5 s | 369,698 | 147,254 | 149,196 | 411,181 |
-| After, 20 s | 371,339 | 147,314 | 150,471 | 412,309 |
+| Before, redirects/s | 371,673 | 147,332 | 149,450 | 410,354 |
+| Before, p99 (ms) | 0.45 | 1.84 | 1.88 | 0.23 |
+| Before, peak memory (MiB) | 12.22 | 44.08 | 24.07 | 5.90 |
+| After, redirects/s | 373,931 | 147,271 | 150,636 | 411,885 |
+| After, p99 (ms) | 0.45 | 1.85 | 1.87 | 0.21 |
+| After, peak memory (MiB) | 8.39 | 44.59 | 23.53 | 5.88 |
+
+Earlier runs measured [the switch to a pooled listener](bench/records/redirect-pooled/comparison.md) and [20-second trials](bench/records/redirect-sustained/report.md). A separate [buffer recycling experiment](bench/records/plain-reuse/comparison.md) used the same redirect handler with aggressive memory reduction enabled.
 
 ### Mixed API and HTTPS with a larger upstream buffer
 
