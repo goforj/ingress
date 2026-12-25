@@ -12,6 +12,7 @@ import (
 	"net/http/httptest"
 	"net/http/httptrace"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -388,7 +389,7 @@ func TestRedirectKeepAlive(t *testing.T) {
 	server := e.redirectServer(&http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusNoContent)
 	})})
-	for range 3 {
+	for i := range 3 {
 		client, peer := net.Pipe()
 		done := make(chan error, 1)
 		go func() { done <- server.ServeConn(peer) }()
@@ -398,38 +399,61 @@ func TestRedirectKeepAlive(t *testing.T) {
 				t.Error(err)
 			}
 		})
-		checkRedirectSequence(t, client)
+		checkRedirectSequence(t, client, i == 2)
 	}
 }
 
 // checkRedirectSequence verifies the ACME fallback between two redirects on one socket.
-func checkRedirectSequence(t *testing.T, client net.Conn) {
+func checkRedirectSequence(t *testing.T, client net.Conn, pipeline bool) {
 	t.Helper()
 	if err := client.SetDeadline(time.Now().Add(3 * time.Second)); err != nil {
 		t.Fatal(err)
 	}
 	reader := bufio.NewReader(client)
-	for _, tc := range []struct {
+	// Exceed the redirect writer capacity while staying within the request header limit.
+	longPath := "/" + strings.Repeat("a", 2048)
+	requests := []struct {
 		path     string
 		status   int
 		location string
 	}{
 		{"/first", 308, "https://example.com/first"},
+		{longPath, 308, "https://example.com" + longPath},
 		{"/.well-known/acme-challenge/token", 204, ""},
 		{"/last?q=1", 308, "https://example.com/last?q=1"},
-	} {
-		if _, err := io.WriteString(client, "GET "+tc.path+" HTTP/1.1\r\nHost: example.com\r\n\r\n"); err != nil {
+	}
+	batchSize := 1
+	if pipeline {
+		batchSize = len(requests)
+	}
+	for batch := range slices.Chunk(requests, batchSize) {
+		var pending strings.Builder
+		for _, tc := range batch {
+			pending.WriteString("GET " + tc.path + " HTTP/1.1\r\nHost: example.com\r\n\r\n")
+		}
+		if _, err := io.WriteString(client, pending.String()); err != nil {
 			t.Fatal(err)
 		}
-		resp, err := http.ReadResponse(reader, nil)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := resp.Body.Close(); err != nil {
-			t.Fatal(err)
-		}
-		if resp.StatusCode != tc.status || resp.Header.Get("Location") != tc.location {
-			t.Fatalf("%s returned %d with location %q", tc.path, resp.StatusCode, resp.Header.Get("Location"))
+		for _, tc := range batch {
+			resp, err := http.ReadResponse(reader, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			body, err := io.ReadAll(resp.Body)
+			resp.Body.Close()
+			if err != nil {
+				t.Fatal(err)
+			}
+			var wantBody string
+			if tc.location != "" {
+				wantBody = `<a href="` + tc.location + `">Permanent Redirect</a>.` + "\n\n"
+			}
+			if string(body) != wantBody {
+				t.Fatalf("unexpected redirect body for %d-byte target", len(tc.path))
+			}
+			if resp.StatusCode != tc.status || resp.Header.Get("Location") != tc.location {
+				t.Fatalf("%s returned %d with location %q", tc.path, resp.StatusCode, resp.Header.Get("Location"))
+			}
 		}
 	}
 }

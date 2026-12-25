@@ -119,6 +119,8 @@ func (e *edge) redirectService(s *http.Server) (func() error, func(context.Conte
 func (e *edge) redirectServer(s *http.Server) *fasthttp.Server {
 	f := pooled.Server(e.redirectHandler(s.Handler))
 	f.ReadTimeout = s.ReadHeaderTimeout
+	// Return the writer to the pool before yielding to other connections.
+	f.ReduceMemoryUsage = true
 	// With few peers the scheduling cost outweighs the saved nonblocking read.
 	yieldAbove := uint32(2 * runtime.GOMAXPROCS(0))
 	f.ConnState = func(_ net.Conn, state fasthttp.ConnState) {

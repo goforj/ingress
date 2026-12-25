@@ -129,7 +129,29 @@ go tool pprof -top "$run_dir/tcp-1.cpu.pprof"
 
 CPU profiles stay in the results directory when you save a named record. For a throughput comparison, repeat the same image choice without `--profile`. Use `--native` explicitly for the standard image.
 
-The [4-client](records/redirect-4-yield/comparison.md), [64-client](records/redirect-64-yield/comparison.md) and [512-client](records/redirect-512-yield/comparison.md) experiments yielded after every response. To repeat the comparison with the current listener, run the following command for each client count.
+### Redirect buffers
+
+The pooled listener recycles its response writer before yielding to other connections. A separate experiment kept a smaller writer per client. Compare the two changes against the same baseline on the two-CPU proxy.
+
+| Clients | Original writer | 1 KiB writer | Recycled writer |
+|---:|---|---|---|
+| 4 | [Baseline](records/redirect-4-guarded/report.md) | [Comparison](records/redirect-4-writer/comparison.md) | [Comparison](records/redirect-4-recycle/comparison.md) |
+| 64 | [Baseline](records/redirect-64-guarded/report.md) | [Comparison](records/redirect-64-writer/comparison.md) | [Comparison](records/redirect-64-recycle/comparison.md) |
+| 512 | [Baseline](records/redirect-512-guarded/report.md) | [Comparison](records/redirect-512-writer/comparison.md) | [Comparison](records/redirect-512-recycle/comparison.md) |
+
+To repeat the buffer comparison, use the baseline that already includes the scheduling change.
+
+```sh
+for clients in 4 64 512; do
+    ./bench/run --host docker@lab --compare "bench/records/redirect-$clients-guarded"
+done
+```
+
+### Redirect scheduling
+
+The listener yields when the number of open connections exceeds twice the value of `GOMAXPROCS` at startup. This includes idle connections.
+
+The [4-client](records/redirect-4-yield/comparison.md), [64-client](records/redirect-64-yield/comparison.md) and [512-client](records/redirect-512-yield/comparison.md) experiments yielded after every response. That cost 7.4% throughput at four clients. To compare the current listener against the version before both scheduling and buffer changes, use the earlier baseline.
 
 ```sh
 for clients in 4 64 512; do

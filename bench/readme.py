@@ -123,7 +123,7 @@ def snapshot():
         "",
         "### HTTP redirects with the pooled listener",
         "",
-        "The pooled listener lets other connections run before reading the next request when it has more than two connections per Go processor. [Yielding on every redirect](bench/records/redirect-4-yield/comparison.md) cost 7.4% throughput at four clients. The listener uses the connection count as a rough measure of load, so idle clients count too.",
+        "The pooled listener returns the response writer to the pool after each redirect. At 512 clients, peak memory fell from 19.10 to 16.79 MiB and throughput fell 0.4%. [Shrinking each writer to 1 KiB](bench/records/redirect-512-writer/comparison.md) saved only 0.31 MiB in the same test.",
         "",
         "Each cell shows **redirects/s, p99 latency (ms) and peak memory (MiB)**. The client checked the status and HTTPS destination for `GET /`. Each proxy had two CPUs and ran twice in opposite orders, for six seconds per trial at 64 clients and four seconds at the other loads.",
         "",
@@ -131,9 +131,9 @@ def snapshot():
         divider,
     ]
     for clients in (4, 64, 512):
-        for variant, label, page in (
-            ("before", "Before", "report"),
-            ("guarded", "After", "comparison"),
+        for variant, label in (
+            ("guarded", "Before"),
+            ("recycle", "After"),
         ):
             record = f"redirect-{clients}-{variant}"
             _, _, samples = report.load(ROOT / "records" / record)
@@ -148,11 +148,15 @@ def snapshot():
                     )
                 )
             lines.append(
-                row(f"[{clients}, {label}](bench/records/{record}/{page}.md)", cells)
+                row(
+                    f"[{clients}, {label}](bench/records/{record}/comparison.md)", cells
+                )
             )
     lines += [
         "",
-        "[Linux read and write counts](bench/records/redirect-guarded-profile/comparison.md) · [Earlier handler change](bench/records/plain-scratch/comparison.md) · [20-second trials](bench/records/redirect-sustained/report.md) · [Longer paths and queries](bench/README.md#check-buffer-reuse)",
+        "Both runs used the [same scheduling rule](bench/README.md#redirect-scheduling). The listener yields between requests when it has more than two connections per Go processor. Idle connections count toward that limit.",
+        "",
+        "[Linux read and write counts](bench/records/redirect-recycle-profile/comparison.md) · [Earlier handler change](bench/records/plain-scratch/comparison.md) · [20-second trials](bench/records/redirect-sustained/report.md) · [Longer paths and queries](bench/README.md#check-buffer-reuse)",
         "",
         "### Mixed API and HTTPS with a larger upstream buffer",
         "",
