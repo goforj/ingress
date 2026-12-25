@@ -99,11 +99,13 @@ The two deployable images share TCP and UDP code. The standalone HTTP handler re
 ./bench/run --host docker@lab --native --cases http tcp hold udp --seconds 5 --repeat 2
 ```
 
-Use `--clients` with a single `http`, `tls` or `api` workload to test 1 to 2,048 concurrent clients. A comparison reuses the saved client count.
+Use `--clients` with a single `http`, `tls`, `api`, `tcp` or `udp` workload to test 1 to 2,048 concurrent clients. A comparison reuses the saved client count.
 
 ```sh
 ./bench/run --host docker@lab --pooled --cases http --clients 512 --record busy
 ./bench/run --host docker@lab --compare bench/records/busy
+./bench/run --host docker@lab --pooled --cases tcp --clients 64
+./bench/run --host docker@lab --pooled --cases udp --clients 64
 ```
 
 The earlier two-proxy [pooled HTTPS results](records/pooled-native-clean/report.md) and [native transport results](records/native-transport/report.md) used the case selections above. New runs also test Traefik and Caddy. Each `plan.json` identifies the source commit and records whether the working tree had local changes. Choose a run with `"dirty": false` when you need to check out the exact source. Earlier experiments with local changes can still be replayed from their saved samples.

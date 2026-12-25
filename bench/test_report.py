@@ -427,12 +427,15 @@ class Reports(unittest.TestCase):
         select = runner["workload_clients"]
         self.assertEqual(select(["http"], None), {"http": 64})
         self.assertEqual(list(select(None, None)), runner["DEFAULTS"])
-        for mode in ("http", "api", "tls"):
+        for mode in ("http", "api", "tls", "tcp", "udp"):
             for count in (1, 512, 2048):
                 self.assertEqual(select([mode], count), {mode: count})
+            baseline = {"cases": {mode: 4}}
+            self.assertEqual(select([mode], None, baseline), {mode: 4})
+            self.assertEqual(select([mode], 8, baseline), {mode: 8})
+        self.assertEqual(select(["tcp"], None), {"tcp": 1000})
+        self.assertEqual(select(["udp"], None), {"udp": 256})
         baseline = {"cases": {"http": 4}}
-        self.assertEqual(select(["http"], None, baseline), {"http": 4})
-        self.assertEqual(select(["http"], 8, baseline), {"http": 8})
         self.assertEqual(select(["tls"], None, baseline), select(["tls"], None))
 
     def test_cli_rejects_conflicting_settings(self):
@@ -446,6 +449,9 @@ class Reports(unittest.TestCase):
             ["--cases", "hold", "--clients", "2"],
             ["--cases", "http", "--clients", "0"],
             ["--cases", "api", "--clients", "2049"],
+            ["--cases", "tcp", "udp", "--clients", "16"],
+            ["--cases", "tcp", "--clients", "0"],
+            ["--cases", "udp", "--clients", "2049"],
             ["--cases", "api", "api"],
             ["--repeat", "0"],
             ["--seconds", "301"],

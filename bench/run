@@ -36,7 +36,7 @@ CASES = {
 
 
 DEFAULTS = list(CASES)
-SCALABLE = ("http", "tls", "api")
+SCALABLE = ("http", "tls", "api", "tcp", "udp")
 CASES["tls2k"] = 2000
 CASES["hold50k"] = 50000
 
@@ -122,7 +122,7 @@ def workload_clients(names, clients, baseline=None):
     if clients is None:
         return {name: CASES[name] for name in names or DEFAULTS}
     if not names or len(names) != 1 or names[0] not in SCALABLE:
-        raise ValueError("Use --clients with one case: http, tls or api")
+        raise ValueError(f"Use --clients with one case ({', '.join(SCALABLE)})")
     if not 1 <= clients <= 2048:
         raise ValueError("Use 1 to 2048 clients")
     return {names[0]: clients}
@@ -249,7 +249,7 @@ def main():
     parser.add_argument(
         "--clients",
         type=int,
-        help="Override concurrency for one http, tls or api case (1 to 2048)",
+        help=f"Set 1 to 2048 clients for one case ({', '.join(SCALABLE)})",
     )
     parser.add_argument(
         "--seconds", type=int, help="Seconds per proxy and case (default 10)"
