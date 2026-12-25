@@ -4,6 +4,7 @@ import json
 import runpy
 import shutil
 import subprocess
+import tarfile
 import tempfile
 import unittest
 from pathlib import Path
@@ -378,6 +379,43 @@ class Reports(unittest.TestCase):
         self.assertNotIn("tls2k", runner["DEFAULTS"])
         self.assertEqual(proxies.engines("tls2k"), tuple(proxies.NAMES))
 
+    def test_heap_probe(self):
+        runner = runpy.run_path(str(Path(__file__).with_name("run")))
+        for heap in (False, True):
+            runner["package_native"](self.root, True, heap)
+            with tarfile.open(self.root / "native.tar") as archive:
+                self.assertIn("bench_profile.go", archive.getnames())
+                self.assertEqual("bench_heap.go" in archive.getnames(), heap)
+            row = {"mode": "http", "trial": 1, "cpu_profile": "Y3B1"}
+            if heap:
+                row["heap_profile"] = "aGVhcA=="
+            runner["save_profiles"](self.root, row, heap)
+            self.assertEqual(row, {"mode": "http", "trial": 1})
+            self.assertEqual((self.root / "http-1.cpu.pprof").read_bytes(), b"cpu")
+            self.assertEqual((self.root / "http-1.heap.pprof").exists(), heap)
+        self.assertEqual((self.root / "http-1.heap.pprof").read_bytes(), b"heap")
+
+    def test_heap_report(self):
+        rows = [
+            {
+                "engine": "go",
+                "mode": "http",
+                "trial": 1,
+                "verified": 0,
+                "heap_alloc": 2**20,
+                "heap_inuse": 2**21,
+                "stack_inuse": 2**19,
+                "runtime_bytes": 2**22,
+            },
+            {"engine": "nginx"},
+        ]
+        values = "| http | 1 | 1.00 | 2.00 | 0.50 | 4.00 |"
+        self.assertEqual(report.profiles(rows)[-1], values)
+        self.assertEqual(
+            report.profiles(rows, rows)[-2:],
+            ["| Baseline " + values, "| Current " + values],
+        )
+
     def test_client_override(self):
         runner = runpy.run_path(str(Path(__file__).with_name("run")))
         select = runner["workload_clients"]
@@ -396,6 +434,7 @@ class Reports(unittest.TestCase):
         for args in (
             ["--report", "run", "--host", "lab"],
             ["--report", "run", "--clients", "2"],
+            ["--report", "run", "--heap"],
             ["--clients", "1"],
             ["--cases", "tls", "api", "--clients", "1"],
             ["--cases", "hold", "--clients", "2"],

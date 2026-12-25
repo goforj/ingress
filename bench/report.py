@@ -308,6 +308,32 @@ def profiles(rows, baseline=None):
                 f"{row['gc_cpu_seconds'] * 1000:.2f} | {row['pause_ns'] / 1e6:.3f} | "
                 f"{row['syscr'] / count:.2f} | {row['syscw'] / count:.2f} |"
             )
+    if any("heap_alloc" in row for row in rows):
+        lines += [
+            "",
+            "### Go memory snapshot",
+            "",
+            "The probe forces a GC about 250 ms into the run. Values are MiB and include profiling overhead. Heap spans include live objects. The runtime total includes heap spans, stacks and other Go memory (Sys minus HeapReleased). These numbers overlap and differ from container peak memory.",
+            "",
+            ("| Run " if baseline else "")
+            + "| Case | Trial | Live heap | Heap spans | Stacks | Runtime total |",
+            ("|---" if baseline else "") + "|---|---:|---:|---:|---:|---:|",
+        ]
+        for prefix, samples in runs:
+            for row in samples:
+                if row["engine"] == "go":
+                    values = " | ".join(
+                        f"{row[k] / 2**20:.2f}"
+                        for k in (
+                            "heap_alloc",
+                            "heap_inuse",
+                            "stack_inuse",
+                            "runtime_bytes",
+                        )
+                    )
+                    lines.append(
+                        f"{prefix}| {row['mode']} | {row['trial']} | {values} |"
+                    )
     return lines
 
 

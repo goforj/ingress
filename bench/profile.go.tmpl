@@ -48,6 +48,9 @@ func counters() proxyCounters {
 	return s
 }
 
+// startHeap is installed only when the lab image includes the heap probe.
+var startHeap func() <-chan map[string]any
+
 // profileProxy brackets the timed workload with a handshake from the load driver.
 func profileProxy(listener net.Listener) {
 	c, err := listener.Accept()
@@ -63,6 +66,10 @@ func profileProxy(listener net.Listener) {
 	if err = pprof.StartCPUProfile(file); err != nil {
 		log.Fatal(err)
 	}
+	var snapshot <-chan map[string]any
+	if startHeap != nil {
+		snapshot = startHeap()
+	}
 	a := counters()
 	if _, err = c.Write([]byte{1}); err != nil {
 		log.Fatal(err)
@@ -75,11 +82,17 @@ func profileProxy(listener net.Listener) {
 	if err = file.Close(); err != nil {
 		log.Fatal(err)
 	}
-	if err = json.NewEncoder(c).Encode(map[string]any{
+	result := map[string]any{
 		"proxy_allocs": b.mem.Mallocs - a.mem.Mallocs, "proxy_bytes": b.mem.TotalAlloc - a.mem.TotalAlloc,
 		"gc_cycles": b.mem.NumGC - a.mem.NumGC, "gc_cpu_seconds": b.gc - a.gc, "pause_ns": b.mem.PauseTotalNs - a.mem.PauseTotalNs,
 		"syscr": b.reads - a.reads, "syscw": b.writes - a.writes,
-	}); err != nil {
+	}
+	if snapshot != nil {
+		for key, value := range <-snapshot {
+			result[key] = value
+		}
+	}
+	if err = json.NewEncoder(c).Encode(result); err != nil {
 		log.Fatal(err)
 	}
 }

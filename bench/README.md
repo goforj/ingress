@@ -129,6 +129,20 @@ go tool pprof -top "$run_dir/tcp-1.cpu.pprof"
 
 CPU profiles stay in the results directory when you save a named record. For a throughput comparison, repeat the same image choice without `--profile`. Use `--native` explicitly for the standard image.
 
+### Profile memory under load
+
+Use `--heap` to find which Go allocations stay live while requests are in flight. It enables `--profile`, samples an allocation every 4 KiB on average and forces a garbage collection about 250 ms after warmup. The probe saves CPU and heap profiles locally. Set `run_dir` to the printed results directory.
+
+```sh
+./bench/run --host docker@lab --pooled --heap --cases http --clients 512 --seconds 4 --repeat 1
+go tool pprof -top -inuse_space "$run_dir/http-1.heap.pprof"
+go tool pprof -top "$run_dir/http-1.cpu.pprof"
+```
+
+The [512-client snapshot](records/redirect-512-heap/report.md#go-memory-snapshot) measured 5.23 MiB of live heap objects and 3.06 MiB of Go stacks. The sampled heap attributed about 2.15 MiB to buffered readers, 1.13 MiB to the CPU profiler and 0.99 MiB to request contexts. Heap profiles estimate allocations. The report reads the totals from the Go runtime.
+
+The forced collection and profiling work affect timing, allocations and peak memory. Use an unprofiled run to compare proxies. Named records keep the memory totals and omit both binary profiles. To capture fresh profiles with the recorded settings, run `./bench/run --host docker@lab --compare bench/records/redirect-512-heap`. CPU profiles from before the probe changed still replay offline. Record a new baseline for live CPU comparisons when the workload digest changes.
+
 ### Redirect buffers
 
 The pooled listener recycles its response writer before yielding to other connections. A separate experiment kept a smaller writer per client. Compare the two changes against the same baseline on the two-CPU proxy.
@@ -146,6 +160,11 @@ for clients in 4 64 512; do
     ./bench/run --host docker@lab --compare "bench/records/redirect-$clients-guarded"
 done
 ```
+
+Two further experiments at 512 clients kept the same request header limit. Neither ships in the listener.
+
+- [Limiting concurrent yields](records/redirect-512-bounded/comparison.md) to 16 per Go processor reduced peak memory to 13.89 MiB. The median request took 0.08 ms, but p99 rose to 33.98 ms.
+- [Sharing 512-byte redirect buffers](records/redirect-512-scratch/comparison.md) through a Go `sync.Pool` used 18.78 MiB at peak, up from 16.79 MiB.
 
 ### Redirect scheduling
 
@@ -234,7 +253,7 @@ Run `python3 bench/readme.py` to refresh the [README tables](../README.md#benchm
 | [driver.go](driver.go) and [fixture.go](fixture.go) | Generate load, serve known responses, and verify payloads. |
 | [proxies.py](proxies.py) | Pins Traefik and Caddy, defines their routes, and selects the supported workloads. |
 | [main.go](main.go) and [nginx.conf](nginx.conf) | Configure the standalone Go proxy and NGINX control. |
-| [profile.go.tmpl](profile.go.tmpl) | Adds CPU sampling and runtime counters to the temporary Go image. |
+| [profile.go.tmpl](profile.go.tmpl) and [heap.go.tmpl](heap.go.tmpl) | Add CPU sampling, runtime counters and optional heap snapshots to the temporary Go image. |
 | [report.py](report.py) and [test_report.py](test_report.py) | Validate samples, render reports, and check offline replay. |
 
 ## Interpret the numbers

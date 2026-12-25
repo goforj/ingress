@@ -82,11 +82,13 @@ def command(folder, host):
         sp.run(["ssh", host, f"rm -rf -- {remote}"], check=True)
 
 
-def package_native(folder, profile=False):
+def package_native(folder, profile=False, heap=False):
     root = ROOT.parent
     with tarfile.open(folder / "native.tar", "w", format=tarfile.USTAR_FORMAT) as tar:
         if profile:
             tar.add(ROOT / "profile.go.tmpl", arcname="bench_profile.go")
+        if heap:
+            tar.add(ROOT / "heap.go.tmpl", arcname="bench_heap.go")
         for pattern in (
             "Dockerfile",
             ".dockerignore",
@@ -103,6 +105,13 @@ def package_native(folder, profile=False):
         ):
             for path in sorted(root.glob(pattern)):
                 tar.add(path, arcname=path.relative_to(root))
+
+
+def save_profiles(dest, row, heap):
+    for kind in ("cpu", "heap") if heap else ("cpu",):
+        filename = f"{row['mode']}-{row['trial']}.{kind}.pprof"
+        path = (dest / "samples.jsonl").with_name(filename)
+        path.write_bytes(base64.b64decode(row.pop(f"{kind}_profile"), validate=True))
 
 
 def workload_clients(names, clients, baseline=None):
@@ -133,6 +142,8 @@ def run(args, baseline, cases):
     workload = hashlib.sha256()
     if args.profile:
         workload.update((ROOT / "profile.go.tmpl").read_bytes())
+    if args.heap:
+        workload.update((ROOT / "heap.go.tmpl").read_bytes())
     if args.native:
         workload.update(b"native-image-v1")
     for name in ("driver.go", "fixture.go", "nginx.conf", "worker.py", "proxies.py"):
@@ -158,11 +169,12 @@ def run(args, baseline, cases):
     with tempfile.TemporaryDirectory() as tmp:
         folder = Path(tmp)
         if args.native:
-            package_native(folder, args.profile)
+            package_native(folder, args.profile, args.heap)
         plan = dict(
             native=args.native,
             pooled=args.pooled,
             profile=args.profile,
+            heap=args.heap,
             schema=2,
             controls=controls,
             workload=workload.hexdigest(),
@@ -186,11 +198,7 @@ def run(args, baseline, cases):
             for line in proc.stdout:
                 row = json.loads(line)
                 if row["kind"] == "sample" and "cpu_profile" in row:
-                    filename = f"{row['mode']}-{row['trial']}.cpu.pprof"
-                    path = (dest / "samples.jsonl").with_name(filename)
-                    path.write_bytes(
-                        base64.b64decode(row.pop("cpu_profile"), validate=True)
-                    )
+                    save_profiles(dest, row, args.heap)
                     line = json.dumps(row) + "\n"
                 if row["kind"] == "start":
                     print(
@@ -268,7 +276,13 @@ def main():
         action="store_true",
         help="Benchmark the opt-in native image with pooled HTTP/1.1. Implies --native.",
     )
+    parser.add_argument(
+        "--heap",
+        action="store_true",
+        help="Sample live Go heap and stack usage during load. Forces GC and implies --profile.",
+    )
     args = parser.parse_args()
+    args.profile |= args.heap
     args.native |= args.profile or args.pooled
     if args.report and (
         args.native
@@ -279,7 +293,7 @@ def main():
         or args.repeat is not None
     ):
         parser.error(
-            "--report reads saved settings. Omit --native, --pooled, --profile, --host, --cases, --clients, --seconds and --repeat."
+            "--report reads saved settings. Omit --native, --pooled, --profile, --heap, --host, --cases, --clients, --seconds and --repeat."
         )
     if args.cases and len(set(args.cases)) != len(args.cases):
         parser.error("Use --repeat to repeat workloads")
@@ -290,6 +304,7 @@ def main():
         if args.compare and not args.report:
             plan, _, samples = load(args.compare)
             baseline = plan
+            args.heap |= plan.get("heap", False)
             args.profile |= plan.get("profile", False)
             if not args.native:
                 args.pooled = plan.get("pooled", False)

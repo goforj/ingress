@@ -1,0 +1,35 @@
+package main
+
+import (
+	"bytes"
+	"log"
+	"runtime"
+	"runtime/pprof"
+	"time"
+)
+
+// init enables finer sampling only in the disposable heap profiling image.
+func init() {
+	runtime.MemProfileRate = 4096
+	startHeap = captureHeap
+}
+
+// captureHeap samples while requests are in flight, before idle sockets shed buffers.
+func captureHeap() <-chan map[string]any {
+	done := make(chan map[string]any, 1)
+	time.AfterFunc(250*time.Millisecond, func() {
+		runtime.GC()
+		var m runtime.MemStats
+		runtime.ReadMemStats(&m)
+		var buf bytes.Buffer
+		if err := pprof.WriteHeapProfile(&buf); err != nil {
+			log.Fatal(err)
+		}
+		done <- map[string]any{
+			"heap_profile": buf.Bytes(), "heap_alloc": m.HeapAlloc,
+			"heap_inuse": m.HeapInuse, "stack_inuse": m.StackInuse,
+			"runtime_bytes": m.Sys - m.HeapReleased,
+		}
+	})
+	return done
+}

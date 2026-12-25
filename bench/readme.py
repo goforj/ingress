@@ -156,7 +156,7 @@ def snapshot():
         "",
         "Both runs used the [same scheduling rule](bench/README.md#redirect-scheduling). The listener yields between requests when it has more than two connections per Go processor. Idle connections count toward that limit.",
         "",
-        "[Linux read and write counts](bench/records/redirect-recycle-profile/comparison.md) · [Earlier handler change](bench/records/plain-scratch/comparison.md) · [20-second trials](bench/records/redirect-sustained/report.md) · [Longer paths and queries](bench/README.md#check-buffer-reuse)",
+        "[Profile memory under load](bench/README.md#profile-memory-under-load) · [Linux read and write counts](bench/records/redirect-recycle-profile/comparison.md) · [Earlier handler change](bench/records/plain-scratch/comparison.md) · [20-second trials](bench/records/redirect-sustained/report.md) · [Longer paths and queries](bench/README.md#check-buffer-reuse)",
         "",
         "### Mixed API and HTTPS with a larger upstream buffer",
         "",
