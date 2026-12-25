@@ -2,7 +2,7 @@
 
 Compare GoForj Ingress, Traefik, Caddy, and NGINX side by side. Every new run prints the same four columns in the terminal and saves them in Markdown. The tables show verified throughput, errors, p99 latency, peak memory, and CPU time per verified operation.
 
-[Four-proxy report](observations/four-proxy/report.md) · [Verify a checkout](#verify-a-checkout) · [Compare a change](#compare-a-change) · [Workloads](#choose-a-workload) · [Profiling](#profile-the-go-proxy) · [Saved results](#keep-or-replay-a-run)
+[Full workload sweep](observations/runtime-sweep/report.md) · [Verify a checkout](#verify-a-checkout) · [Compare a change](#compare-a-change) · [Workloads](#choose-a-workload) · [Profiling](#profile-the-go-proxy) · [Saved results](#keep-or-replay-a-run)
 
 For a short comparison of persistent HTTPS and mixed API requests, replace `docker@lab` with your [Linux Docker host](#set-up-the-lab). Run this from the repository root.
 
@@ -271,7 +271,11 @@ The [latest complete workload sweep](observations/runtime-sweep/report.md) verif
 
 To share a complete run that failed verification, copy its `plan.json` and `samples.jsonl` into a new directory under `bench/observations/`. Run `./bench/run --report` with that directory to generate the report and CSV. Check in all four files. The offline tests replay these observations and reject them as comparison baselines.
 
-Run `python3 bench/readme.py` to refresh the [README tables](../README.md#benchmarks) from the saved four-proxy samples. The offline tests check that the tables match.
+### Refresh the README charts
+
+Run `python3 bench/readme.py` from the repository root. It rebuilds the [benchmark tables](../README.md#benchmarks) and both SVG charts in `docs/images/`. The charts use the [512-client redirects](records/redirect-512-stable/report.md) and the [API and HTTPS trials](records/tls-api-stable/report.md). Each column has a linear scale from zero to its largest value. The bar lengths use unrounded measurements.
+
+When updating the comparison, select complete, verified runs in [readme.py](readme.py). Use the same host, pooled image, workload and control images for the featured results. The [full sweep](observations/runtime-sweep/report.md) stays separate so readers can also inspect failed or unsupported cases. Run `python3 -B -m unittest discover -s bench` to check the tables and charts against the saved trials.
 
 ## Find the source
 
@@ -279,6 +283,7 @@ Run `python3 bench/readme.py` to refresh the [README tables](../README.md#benchm
 |---|---|
 | [run](run) | Parses flags, builds the driver, packages the native image, and transfers files over SSH. |
 | [worker.py](worker.py) | Runs containers and collects Linux cgroup metrics. |
+| [readme.py](readme.py) and [charts.py](charts.py) | Draw the README charts and tables from the same measurements as the reports. |
 | [driver.go](driver.go) and [fixture.go](fixture.go) | Generate load, serve known responses, and verify payloads. |
 | [proxies.py](proxies.py) | Pins Traefik and Caddy, defines their routes, and selects the supported workloads. |
 | [main.go](main.go) and [nginx.conf](nginx.conf) | Configure the standalone Go proxy and NGINX control. |

@@ -1,25 +1,26 @@
-# GoForj Ingress
+<h1 align="center">
+  <img src="docs/images/ingress.svg" width="100%" alt="GoForj Ingress">
+</h1>
 
-Serve multiple apps from one Docker host. Give each app its own network and hostname, then let one proxy handle HTTPS, certificate renewal, and WebSockets. You can manage routes with `docker exec` without mounting the Docker socket or installing GoForj.
+**GoForj Ingress** routes HTTPS and WebSocket traffic to apps that share a Docker host. Connect the proxy to each app's private network and register a hostname. Ingress issues and renews certificates without access to the Docker socket. Your apps can use any framework.
 
-[Serve an app](#serve-an-app) · [Manage routes](#manage-routes) · [Try native Go](#try-native-go) · [Forward TCP and UDP](#forward-tcp-and-udp) · [Benchmarks](#benchmarks)
+[Serve an app](#serve-an-app) · [Manage routes](#manage-routes) · [Try native Go](#try-native-go) · [TCP and UDP](#forward-tcp-and-udp) · [Benchmarks](#benchmarks)
 
-```mermaid
-flowchart LR
-    shop["shop.example.com"] -->|HTTPS| proxy["GoForj Ingress"]
-    api["api.example.com"] -->|HTTPS| proxy
-    proxy -->|shop-ingress network| web["shop-web:3000"]
-    proxy -->|api-ingress network| app["api-web:8080"]
-    proxy --- data[("/data<br/>Routes and certificates")]
-```
+## Native Go preview
+
+The [pooled Go build](#pooled-http11) served **449,360 HTTP redirects per second** with 512 clients and two CPUs. It also led on mixed API throughput. GoForj and NGINX were within 0.4% on persistent HTTPS. The [v0.1.0 release](#choose-an-image) uses NGINX.
+
+![Verified requests per second for GoForj, Traefik, Caddy and NGINX. The benchmark tables below give the results for all four proxies.](docs/images/throughput.svg)
+
+[Latency and memory](#mixed-api-and-persistent-https) · [All ten workloads](#complete-workload-sweep) · [Reproduce the charts](#run-the-comparison)
 
 ## Choose an image
 
 | Image | Where to get it | Traffic |
 |---|---|---|
 | NGINX with the Go management CLI | [v0.1.0 release](https://github.com/goforj/ingress/releases/tag/v0.1.0) or the default Docker build | HTTP, HTTPS, WebSockets |
-| Native Go | Experimental build from this checkout, target `native` | HTTP, HTTPS, WebSockets, TCP, UDP |
-| Native Go with pooled HTTP/1.1 | Experimental build from this checkout, target `pooled` | Same protocols as native Go, with [HTTP/1.1 limits](#pooled-http11) |
+| Native Go | Build the `native` preview from this checkout | HTTP, HTTPS, WebSockets, TCP, UDP |
+| Native Go with pooled HTTP/1.1 | Build the `pooled` preview from this checkout | Same protocols as native Go, with [HTTP/1.1 limits](#pooled-http11) |
 
 The next section uses the released image. If you want to test without a public domain, start with the [private smoke tests](#test-from-source).
 
@@ -76,6 +77,15 @@ curl -fsS https://shop.example.com/
 ```
 
 For a second app, repeat steps 3 and 4 with its own network, alias, project name, and domain.
+
+```mermaid
+flowchart LR
+    shop["shop.example.com"] -->|HTTPS| proxy["GoForj Ingress"]
+    api["api.example.com"] -->|HTTPS| proxy
+    proxy -->|shop-ingress network| web["shop-web:3000"]
+    proxy -->|api-ingress network| app["api-web:8080"]
+    proxy --- data[("/data<br/>Routes and certificates")]
+```
 
 ## Manage routes
 
@@ -171,99 +181,85 @@ Each registration replaces the project's previous managed set. An empty object r
 
 ## Benchmarks
 
-The **experimental pooled GoForj Ingress image** ran against Traefik 3.8.3, Caddy 2.11.9, and NGINX 1.30.9 on one Linux host. Each proxy had two CPUs and used the same backend. These short trials measure forwarding performance under the [selected workloads](bench/README.md#choose-a-workload). Production traffic may differ.
+The **pooled Go preview**, Traefik 3.8.3, Caddy 2.11.9, and NGINX 1.30.9 ran one at a time on the same Linux host. Each proxy had two CPUs and the same backend. The client checked each reply before sending the next request.
+
+Rates, p99 latency and CPU time are medians across trials. Peak memory is the highest sample across trials. Each chart column starts at zero and uses its own scale. These short runs measure [specific workloads](bench/README.md#interpret-the-numbers).
 
 <!-- benchmarks:start -->
 
 ### Mixed API and persistent HTTPS
 
-GoForj hands the buffered response body to the client writer without copying it. Large downloads and event streams use a separate streaming path. The [buffer comparison](bench/records/response-swap/comparison.md) includes all four workloads. These [confirmation results](bench/records/tls-api-stable/comparison.md) use committed source with a clean working tree.
+The mixed API test cycled through two GETs, a 4 KiB POST and a request for a missing resource. The HTTPS test fetched 1 KiB responses over persistent TLS 1.3 connections. Both used HTTP/1.1. The [two 5-second trials](bench/records/tls-api-stable/report.md) ran in opposite proxy orders.
 
-Each proxy served 128 mixed API clients and 512 HTTPS clients in separate workloads. The two 5-second trials ran in opposite proxy orders. Rates and p99 latencies are medians. Memory is the highest sample across both trials.
-
-| Metric | GoForj | Traefik | Caddy | NGINX |
+| Requests/s | GoForj | Traefik | Caddy | NGINX |
 |---|---:|---:|---:|---:|
-| Mixed API, requests/s | 141,712 | 58,028 | 42,195 | 137,956 |
-| Mixed API, p99 (ms) | 1.98 | 7.55 | 7.85 | 1.49 |
-| Mixed API, peak memory (MiB) | 18.11 | 106.01 | 43.54 | 13.22 |
-| HTTPS, 1 KiB, requests/s | 114,310 | 49,847 | 37,941 | 114,710 |
-| HTTPS, 1 KiB, p99 (ms) | 6.31 | 21.62 | 22.99 | 5.47 |
-| HTTPS, 1 KiB, peak memory (MiB) | 36.62 | 269.89 | 122.04 | 31.10 |
+| Mixed API, 128 clients | 141,712 | 58,028 | 42,195 | 137,956 |
+| HTTPS, 512 clients | 114,310 | 49,847 | 37,941 | 114,710 |
 
-NGINX retained lower p99 latency and peak memory in both workloads. Persistent HTTPS throughput was nearly equal.
+With 128 API clients, GoForj served the most requests per second and used the least CPU time per request. NGINX had the lowest p99 latency and peak memory.
 
-### 2,000 active HTTPS clients
+![Mixed API with the pooled Go build, Traefik, Caddy and NGINX. The tables below give the values for all three metrics.](docs/images/mixed-api.svg)
 
-Each client requested another 1 KiB response as soon as the previous request finished. The [two 15-second trials](bench/records/tls2k-wait/report.md) used persistent TLS 1.3 connections.
+<details>
+<summary>Latency, CPU time and peak memory</summary>
 
-GoForj rejected requests in the [first run](bench/observations/tls2k-busy/report.md) when all 1,024 upstream connections were busy. The pooled proxy now waits up to 250 ms for a free connection. Errors are totals across both trials. The table excludes rates from the failed run because clients stopped after their first error.
-
-| Metric | GoForj | Traefik | Caddy | NGINX |
+| p99 latency (ms) | GoForj | Traefik | Caddy | NGINX |
 |---|---:|---:|---:|---:|
-| Errors before | 1,753 | 0 | 0 | 0 |
-| Errors after | 0 | 0 | 0 | 0 |
-| After, requests/s | 89,643 | 40,745 | 32,911 | 88,030 |
-| After, p99 (ms) | 26.62 | 79.83 | 80.43 | 25.29 |
-| After, peak memory (MiB) | 111.29 | 710.45 | 330.20 | 106.81 |
+| Mixed API, 128 clients | 1.98 | 7.55 | 7.85 | 1.49 |
+| HTTPS, 512 clients | 6.31 | 21.62 | 22.99 | 5.47 |
 
-NGINX retained lower p99 latency and peak memory at 2,000 clients.
-
-### Original comparison in operations per second
-
-This run predates the header, redirect and buffer changes. The table shows medians from two trials in opposite proxy orders. Timed workloads ran for three seconds per trial. The fresh TLS test opened 15,000 connections per trial.
-
-| Workload | GoForj | Traefik | Caddy | NGINX |
+| CPU per request (µs) | GoForj | Traefik | Caddy | NGINX |
 |---|---:|---:|---:|---:|
-| HTTPS, 1 KiB | 110,722 | 48,917 | 37,665 | 113,015 |
-| Mixed API | 122,144 | 56,846 | 41,991 | 131,582 |
-| Upload, 1 MiB | 3,126 | 3,021 | 2,881 | 2,204 |
-| Download, 1 MiB | 2,513 | 2,460 | 2,450 | 1,186 |
-| Event streams | 314 | 313 | 314 | 313 |
-| Fresh TLS connections | 8,430 | 6,964 | 6,524 | 5,817 |
-| HTTP redirects | 220,290 | 147,243 | 148,884 | 407,300 |
-| TCP relay | 177,899 | 136,155 | N/A | 163,478 |
-| UDP echoes | 240,643 | FAIL (334 errors) | N/A | 219,577 |
+| Mixed API, 128 clients | 14.03 | 34.27 | 47.10 | 14.44 |
+| HTTPS, 512 clients | 17.46 | 39.77 | 52.33 | 17.39 |
 
-Stock Caddy has no raw TCP or UDP listener. The UDP test uses 256 clients and a 250 ms deadline. FAIL marks a workload that failed verification in at least one trial.
-
-### Persistent HTTPS
-
-The client used 512 persistent TLS 1.3 connections to fetch 1 KiB responses over HTTP/1.1. Lower values are better.
-
-| Metric | GoForj | Traefik | Caddy | NGINX |
+| Peak memory (MiB) | GoForj | Traefik | Caddy | NGINX |
 |---|---:|---:|---:|---:|
-| p99 latency (ms) | 6.57 | 23.12 | 23.53 | 5.93 |
-| Peak memory (MiB) | 38.43 | 275.08 | 113.99 | 30.82 |
-| CPU per request (µs) | 18.06 | 40.33 | 52.41 | 17.68 |
+| Mixed API, 128 clients | 18.11 | 106.01 | 43.54 | 13.22 |
+| HTTPS, 512 clients | 36.62 | 269.89 | 122.04 | 31.10 |
 
-[Original report and image digests](bench/observations/four-proxy/report.md) · [Raw samples](bench/observations/four-proxy/samples.jsonl) · [Download CSV](bench/observations/four-proxy/results.csv)
+</details>
 
 ### HTTP redirects with the pooled listener
 
-On Linux, GoForj uses the full fasthttp server for up to two open connections per Go processor. Additional connections share a parser and response buffers per worker for complete GET redirects to registered hosts. Split requests, pipelining, bodies and certificate challenges use the full server. Both paths check current routes and retain the configured header limit.
+NGINX led at four clients. GoForj led at 64 and 512. The client checked the HTTPS destination and response code for every GET. Traefik returned 301 and the other proxies returned 308.
 
-Each cell shows **redirects/s, p99 latency (ms) and peak memory (MiB)**. The client checked the status and HTTPS destination for `GET /`. Each proxy had two CPUs. The 64-client and 512-client runs used clean baselines and four eight-second trials. The four-client check used two four-second trials. All runs alternated proxy order.
-
-| Persistent clients | GoForj | Traefik | Caddy | NGINX |
+| Redirects/s | GoForj | Traefik | Caddy | NGINX |
 |---|---:|---:|---:|---:|
-| [4, Before](bench/records/redirect-4-recycle/report.md) | 226,293 / 0.04 / 7.41 | 133,682 / 0.13 / 39.88 | 136,580 / 0.13 / 24.40 | 264,062 / 0.04 / 4.91 |
-| [4, Shared workers](bench/records/redirect-4-stable/comparison.md) | 227,886 / 0.04 / 7.44 | 133,122 / 0.13 / 38.57 | 138,854 / 0.13 / 23.72 | 271,614 / 0.03 / 5.14 |
-| [64, Before](bench/records/redirect-64-clean/report.md) | 384,673 / 0.27 / 8.68 | 147,005 / 1.86 / 47.00 | 150,051 / 1.88 / 24.76 | 412,471 / 0.21 / 6.20 |
-| [64, Shared workers](bench/records/redirect-64-stable/comparison.md) | 432,723 / 0.30 / 6.73 | 147,285 / 1.85 / 44.18 | 150,422 / 1.87 / 25.00 | 412,181 / 0.20 / 5.96 |
-| [512, Before](bench/records/redirect-512-clean/report.md) | 391,319 / 1.84 / 17.00 | 132,596 / 10.11 / 66.20 | 151,167 / 6.66 / 39.75 | 402,533 / 1.75 / 9.59 |
-| [512, Shared workers](bench/records/redirect-512-stable/comparison.md) | 449,360 / 1.71 / 12.25 | 133,623 / 9.96 / 64.01 | 151,975 / 6.52 / 38.27 | 402,276 / 1.72 / 9.60 |
+| [4 clients](bench/records/redirect-4-stable/comparison.md) | 227,886 | 133,122 | 138,854 | 271,614 |
+| [64 clients](bench/records/redirect-64-stable/comparison.md) | 432,723 | 147,285 | 150,422 | 412,181 |
+| [512 clients](bench/records/redirect-512-stable/comparison.md) | 449,360 | 133,623 | 151,975 | 402,276 |
 
-The shared-worker confirmations use committed source with a clean working tree. NGINX remained faster at four clients and used less peak memory at every client count.
+Select a client count to compare [shared workers](bench/README.md#shared-redirect-workers) with the earlier implementation. The four-client run used two four-second trials. The other runs used four eight-second trials each.
 
-[Reproduce the worker comparison](bench/README.md#shared-redirect-workers) · [TLS/API confirmation](bench/records/tls-api-stable/comparison.md) · [TLS/API idle-wait check](bench/records/tls-api-runtime-poller/comparison.md) · [Earlier writer reuse](bench/records/redirect-512-recycle/comparison.md) · [Profile memory under load](bench/README.md#profile-memory-under-load)
+<details>
+<summary>Latency, CPU time and peak memory</summary>
+
+| p99 latency (ms) | GoForj | Traefik | Caddy | NGINX |
+|---|---:|---:|---:|---:|
+| [4 clients](bench/records/redirect-4-stable/comparison.md) | 0.04 | 0.13 | 0.13 | 0.03 |
+| [64 clients](bench/records/redirect-64-stable/comparison.md) | 0.30 | 1.85 | 1.87 | 0.20 |
+| [512 clients](bench/records/redirect-512-stable/comparison.md) | 1.71 | 9.96 | 6.52 | 1.72 |
+
+| CPU per request (µs) | GoForj | Traefik | Caddy | NGINX |
+|---|---:|---:|---:|---:|
+| [4 clients](bench/records/redirect-4-stable/comparison.md) | 7.16 | 14.67 | 13.99 | 5.74 |
+| [64 clients](bench/records/redirect-64-stable/comparison.md) | 4.61 | 13.48 | 13.15 | 4.84 |
+| [512 clients](bench/records/redirect-512-stable/comparison.md) | 4.44 | 14.89 | 13.07 | 4.96 |
+
+| Peak memory (MiB) | GoForj | Traefik | Caddy | NGINX |
+|---|---:|---:|---:|---:|
+| [4 clients](bench/records/redirect-4-stable/comparison.md) | 7.44 | 38.57 | 23.72 | 5.14 |
+| [64 clients](bench/records/redirect-64-stable/comparison.md) | 6.73 | 44.18 | 25.00 | 5.96 |
+| [512 clients](bench/records/redirect-512-stable/comparison.md) | 12.25 | 64.01 | 38.27 | 9.60 |
+
+</details>
 
 ### Complete workload sweep
 
-The [complete two-trial sweep](bench/observations/runtime-sweep/report.md) verified every GoForj operation, including transfers, event streams, fresh TLS connections, raw relays and 10,000 idle connections. Timed cases ran for five seconds per trial. Each cell shows verified operations per second, except the idle row, which shows verified connections.
+This [separate run](bench/observations/runtime-sweep/report.md) used an earlier working tree with local changes. GoForj passed all ten workloads. Rates are medians of two trials. The last row counts connections that still responded after the idle interval.
 
-Traefik's UDP control had 541 verification errors. FAIL retains that failure in the table. Stock Caddy has no raw TCP or UDP listener.
-
-| Workload | GoForj | Traefik | Caddy | NGINX |
+| Operations/s | GoForj | Traefik | Caddy | NGINX |
 |---|---:|---:|---:|---:|
 | HTTPS, 1 KiB | 114,208 | 49,876 | 37,738 | 114,331 |
 | Mixed API | 135,861 | 57,406 | 41,991 | 134,223 |
@@ -273,36 +269,36 @@ Traefik's UDP control had 541 verification errors. FAIL retains that failure in 
 | Fresh TLS connections | 8,296 | 6,948 | 6,553 | 5,833 |
 | HTTP redirects | 429,032 | 147,353 | 148,203 | 408,355 |
 | TCP relay | 178,606 | 135,229 | N/A | 164,481 |
-| UDP echoes | 235,955 | FAIL (541 errors) | N/A | 203,456 |
-| 10,000 idle connections | 10,000 | 10,000 | N/A | 10,000 |
+| UDP echoes | 235,955 | FAIL | N/A | 203,456 |
+| Idle connections (count) | 10,000 | 10,000 | N/A | 10,000 |
 
-### Mixed API and HTTPS with a larger upstream buffer
-
-With an 8 KiB pooled buffer, GoForj sent the 4 KiB test payload and its headers in one upstream write. One in four mixed API requests sends this POST. The other proxies kept the same settings. The HTTPS workload uses only GET requests.
-
-Each row shows the median of two five-second trials. See the [latency, CPU and memory comparison](bench/records/forward-8k/comparison.md) and the separate [write counters](bench/records/api-writes-8k/comparison.md).
-
-| Requests per second | GoForj | Traefik | Caddy | NGINX |
-|---|---:|---:|---:|---:|
-| Mixed API (4 KiB buffer) | 130,791 | 57,696 | 41,940 | 137,910 |
-| Mixed API (8 KiB buffer) | 139,483 | 58,009 | 41,396 | 135,592 |
-| HTTPS, 1 KiB (4 KiB buffer) | 113,299 | 49,987 | 37,716 | 115,080 |
-| HTTPS, 1 KiB (8 KiB buffer) | 112,361 | 49,847 | 38,039 | 115,549 |
+Stock Caddy has no raw TCP or UDP listener. Traefik had 541 UDP verification errors, so its rate is marked **FAIL**. [Raw samples](bench/observations/runtime-sweep/samples.jsonl) · [CSV](bench/observations/runtime-sweep/results.csv)
 
 <!-- benchmarks:end -->
 
 ### Run the comparison
 
-Replace `docker@lab` with your [Linux Docker host](bench/README.md#set-up-the-lab). The runner prints all four proxies side by side and saves the results in Markdown and CSV.
+Replace `docker@lab` with your [Linux Docker host](bench/README.md#set-up-the-lab). These commands reproduce the chart workloads. The runner prints all four proxies side by side and saves the results in Markdown and CSV.
 
 ```sh
-./bench/run --host docker@lab --pooled --seconds 3 --repeat 2
+./bench/run --host docker@lab --pooled --cases http --clients 512 --seconds 8 --repeat 4
+./bench/run --host docker@lab --pooled --cases tls api --seconds 5 --repeat 2
 ```
+
+### 2,000 active HTTPS clients
+
+In an [earlier test](bench/observations/tls2k-busy/report.md), the pooled listener rejected requests when all 1,024 upstream connections were busy. It now waits up to 250 ms for a connection. All four proxies completed the [two 15-second follow-up trials](bench/records/tls2k-wait/report.md) with zero errors.
 
 ### Earlier experiments
 
+<details>
+<summary>Implementation changes and their measurements</summary>
+
 | Question | Recorded evidence |
 |---|---|
+| How did the first four-proxy run compare? | [Original report and image digests](bench/observations/four-proxy/report.md) |
+| Why use an 8 KiB upstream buffer? | [Throughput and latency](bench/records/forward-8k/comparison.md) and [write counts](bench/records/api-writes-8k/comparison.md) |
+| How does handing off a buffered response affect large downloads? | [Response buffer comparison](bench/records/response-swap/comparison.md) |
 | How did recycling TLS writers affect memory? | [Buffer reuse comparison](bench/records/https-memory-reuse/comparison.md) |
 | Why keep a separate streaming path? | [Download throughput with the discarded direct forwarding experiment](bench/records/response-direct/comparison.md) |
 | What changed when GoForj skipped unnecessary header cleanup? | [Mixed API and persistent HTTPS](bench/records/headers-after/comparison.md) |
@@ -310,6 +306,8 @@ Replace `docker@lab` with your [Linux Docker host](bench/README.md#set-up-the-la
 | How does the standard Go image handle raw connections? | [HTTP redirects, TCP, 10,000 idle connections, and UDP](bench/records/native-transport/report.md) |
 | What changed when we reused the hostname and IP buffer? | [Allocations and garbage collection](bench/records/pooled-profile-after/comparison.md) |
 | How do idle connections affect memory use? | [TCP buffer comparison](bench/records/tcp-pooled/comparison.md) |
+
+</details>
 
 ## Test from source
 

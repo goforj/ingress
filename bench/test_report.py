@@ -281,9 +281,11 @@ class Reports(unittest.TestCase):
             report.render(source, bad)
 
     def test_readme_snapshot(self):
-        self.assertEqual(
-            readme.README.read_text(), readme.refreshed(), "Run python3 bench/readme.py"
-        )
+        for path, content in readme.artifacts().items():
+            with self.subTest(path=path):
+                self.assertEqual(
+                    path.read_text(), content, "Run python3 bench/readme.py"
+                )
 
     def test_observations(self):
         # Preserve failed trials as evidence without admitting them as baselines.

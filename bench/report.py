@@ -108,6 +108,18 @@ def check_plan(plan, prev):
         raise ValueError("Use matching trials, workloads, duration and image")
 
 
+def measurement(items, field):
+    """Keep table labels and chart lengths in the same units before rounding."""
+    if field == "rate":
+        key = "verified" if items[0]["mode"].startswith("hold") else "rate"
+        return median(r[key] for r in items)
+    if field == "peak_bytes":
+        return max(r[field] for r in items) / 1048576
+    if field == "cpu_seconds":
+        return median(r[field] * 1e6 / r["verified"] for r in items)
+    return median(r[field] for r in items) / 1000
+
+
 def cell(items, field):
     if not items:
         return "N/A"
@@ -115,16 +127,8 @@ def cell(items, field):
         return f"{sum(r['errors'] for r in items):,}"
     if not all(map(passed, items)):
         return "FAIL"
-    if field == "rate":
-        key = "verified" if items[0]["mode"].startswith("hold") else "rate"
-        return f"{median(r[key] for r in items):,.0f}"
-    if field == "peak_bytes":
-        value = max(r[field] for r in items) / 1048576
-    elif field == "cpu_seconds":
-        value = median(r[field] * 1e6 / r["verified"] for r in items)
-    else:
-        value = median(r[field] for r in items) / 1000
-    return f"{value:,.2f}"
+    digits = 0 if field == "rate" else 2
+    return f"{measurement(items, field):,.{digits}f}"
 
 
 def tables(plan, rows):
