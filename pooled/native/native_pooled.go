@@ -8,7 +8,9 @@ import (
 	"errors"
 	"net"
 	"net/http"
+	"net/url"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/goforj/ingress/pooled"
@@ -101,4 +103,59 @@ func (e *edge) tlsService(s *http.Server) (func() error, func(context.Context) e
 		return errors.Join(s.Shutdown(ctx), f.ShutdownWithContext(ctx))
 	}
 	return start, stop, nil
+}
+
+// redirectService keeps the management listener separate from the pooled public listener.
+func (e *edge) redirectService(s *http.Server) (func() error, func(context.Context) error) {
+	f := pooled.Server(e.redirectHandler(s.Handler))
+	f.ReadTimeout = s.ReadHeaderTimeout
+	return func() error { return f.ListenAndServe(s.Addr) }, f.ShutdownWithContext
+}
+
+// redirectHandler handles ordinary paths without acquiring a backend or parsing a second URL.
+// The certificate manager retains ownership of challenges and complex request targets.
+func (e *edge) redirectHandler(plain http.Handler) fasthttp.RequestHandler {
+	fallback := fasthttpadaptor.NewFastHTTPHandler(plain)
+	return func(ctx *fasthttp.RequestCtx) {
+		path := string(ctx.Request.Header.RequestURI())
+		if !simplePath(path) || strings.HasPrefix(path, "/.well-known/acme-challenge/") {
+			if _, err := url.ParseRequestURI(path); err != nil {
+				ctx.Error("Bad Request", http.StatusBadRequest)
+				return
+			}
+			fallback(ctx)
+			return
+		}
+		host := hostName(string(ctx.Request.Header.Host()))
+		if e.current.Load().hosts[host] == nil {
+			fallback(ctx)
+			return
+		}
+		location := "https://" + host + path
+		ctx.SetStatusCode(http.StatusPermanentRedirect)
+		ctx.Response.Header.Set("Location", location)
+		if ctx.IsGet() || ctx.IsHead() {
+			ctx.SetContentType("text/html; charset=utf-8")
+		}
+		if ctx.IsGet() {
+			ctx.WriteString(`<a href="`)
+			ctx.WriteString(location)
+			ctx.WriteString("\">Permanent Redirect</a>.\n\n")
+		}
+	}
+}
+
+// simplePath limits direct HTML output to unreserved URL characters and slashes.
+func simplePath(path string) bool {
+	if len(path) == 0 || path[0] != '/' {
+		return false
+	}
+	for i := 1; i < len(path); i++ {
+		c := path[i]
+		if c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || strings.IndexByte("/-._~", c) >= 0 {
+			continue
+		}
+		return false
+	}
+	return true
 }

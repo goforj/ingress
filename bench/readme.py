@@ -59,6 +59,21 @@ def snapshot():
         lines.append(
             row(label, [report.cell(groups["tls", key], field) for key in NAMES])
         )
+    lines += [
+        "",
+        "### HTTP redirects with the pooled listener",
+        "",
+        "In a separate [before and after comparison](bench/records/redirect-pooled/comparison.md), 64 clients requested `GET /` over persistent connections. Each proxy ran twice for five seconds per trial. The client checked the redirect status and HTTPS destination. Requests with query strings or escaped paths still use the standard redirect handler.",
+        "",
+        row("Redirects per second", NAMES.values()),
+        divider,
+    ]
+    for label, record in (("Before", "redirect-before"), ("After", "redirect-pooled")):
+        _, _, redirects = report.load(ROOT / "records" / record)
+        results = report.group(redirects)
+        lines.append(
+            row(label, [report.cell(results["http", key], "rate") for key in NAMES])
+        )
     return "\n".join(lines)
 
 

@@ -235,3 +235,53 @@ func TestPooledPlaintext(t *testing.T) {
 		t.Fatalf("plaintext status = %d", got)
 	}
 }
+
+// TestPooledRedirects compares the pooled listener to the certificate manager on the same routes.
+func TestPooledRedirects(t *testing.T) {
+	e := new(edge)
+	if err := e.publish([]route{{Project: "app", Domain: "example.com", Upstream: "web:3000"}}); err != nil {
+		t.Fatal(err)
+	}
+	_, plain, err := e.certificates()
+	if err != nil {
+		t.Fatal(err)
+	}
+	handler := e.redirectHandler(plain)
+	check := func(method, path string) {
+		t.Helper()
+		const host = "EXAMPLE.COM.:80"
+		req := httptest.NewRequest(method, path, nil)
+		req.Host = host
+		want := httptest.NewRecorder()
+		plain.ServeHTTP(want, req)
+		var ctx fasthttp.RequestCtx
+		ctx.Init(new(fasthttp.Request), nil, nil)
+		ctx.Request.Header.SetMethod(method)
+		ctx.Request.Header.SetHost(host)
+		ctx.Request.SetRequestURI(path)
+		handler(&ctx)
+		got := &ctx.Response
+		contentType := want.Header().Get("Content-Type")
+		if got.StatusCode() != want.Code ||
+			string(got.Header.Peek("Location")) != want.Header().Get("Location") ||
+			string(got.Body()) != want.Body.String() ||
+			(contentType != "" && string(got.Header.ContentType()) != contentType) {
+			t.Errorf("%s %s got %s, want %d %v %q", method, path, got.String(), want.Code, want.Header(), want.Body.String())
+		}
+	}
+	for _, path := range []string{"/", "/assets/App_1.0-rc~", "/a%2Fb?x=1&y=2", "/search?q=<tag>", "/.well-known/acme-challenge/missing", "/.well-known/%61cme-challenge/missing"} {
+		check("GET", path)
+	}
+	check("HEAD", "/page")
+	check("POST", "/submit")
+	var bad fasthttp.RequestCtx
+	bad.Request.SetRequestURI("/%zz")
+	handler(&bad)
+	if bad.Response.StatusCode() != http.StatusBadRequest {
+		t.Fatal(bad.Response.StatusCode())
+	}
+	if err := e.publish(nil); err != nil {
+		t.Fatal(err)
+	}
+	check("GET", "/page")
+}

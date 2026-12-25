@@ -19,3 +19,8 @@ func (routePool) closeIdle() {}
 func (e *edge) tlsService(s *http.Server) (func() error, func(context.Context) error, error) {
 	return func() error { return s.ListenAndServeTLS("", "") }, s.Shutdown, nil
 }
+
+// redirectService keeps ACME and redirects on the standard HTTP listener.
+func (e *edge) redirectService(s *http.Server) (func() error, func(context.Context) error) {
+	return s.ListenAndServe, s.Shutdown
+}

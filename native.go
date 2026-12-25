@@ -304,7 +304,9 @@ func (e *edge) runServers(ctx context.Context, servers []*http.Server) error {
 		s.ReadHeaderTimeout = 10 * time.Second
 		s.IdleTimeout = time.Minute
 		svc := service{s.ListenAndServe, s.Shutdown}
-		if s.TLSConfig != nil {
+		if s.Addr == ":80" {
+			svc.start, svc.stop = e.redirectService(s)
+		} else if s.TLSConfig != nil {
 			start, stop, err := e.tlsService(s)
 			if err != nil {
 				return err

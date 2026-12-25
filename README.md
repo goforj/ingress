@@ -203,6 +203,15 @@ The client used 512 persistent TLS 1.3 connections to fetch 1 KiB responses over
 | Peak memory (MiB) | 38.43 | 275.08 | 113.99 | 30.82 |
 | CPU per request (µs) | 18.06 | 40.33 | 52.41 | 17.68 |
 
+### HTTP redirects with the pooled listener
+
+In a separate [before and after comparison](bench/records/redirect-pooled/comparison.md), 64 clients requested `GET /` over persistent connections. Each proxy ran twice for five seconds per trial. The client checked the redirect status and HTTPS destination. Requests with query strings or escaped paths still use the standard redirect handler.
+
+| Redirects per second | GoForj | Traefik | Caddy | NGINX |
+|---|---:|---:|---:|---:|
+| Before | 218,336 | 147,034 | 150,242 | 410,186 |
+| After | 369,698 | 147,254 | 149,196 | 411,181 |
+
 <!-- benchmarks:end -->
 
 [Full comparison and image digests](bench/observations/four-proxy/report.md) · [Raw samples](bench/observations/four-proxy/samples.jsonl) · [Download CSV](bench/observations/four-proxy/results.csv)
