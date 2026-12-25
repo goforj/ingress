@@ -25,15 +25,110 @@ import (
 	"golang.org/x/net/websocket"
 )
 
+// TestPooledReadBudget preserves extended reads for bodies and special protocol handoffs.
+func TestPooledReadBudget(t *testing.T) {
+	server, err := new(edge).startPooled(&http.Server{TLSConfig: &tls.Config{}, ReadHeaderTimeout: time.Second})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		head string
+		want time.Duration
+	}{
+		{"GET / HTTP/1.1\r\nHost: example.com\r\nContent-Length: 7\r\n\r\n", 5 * time.Minute},
+		{"POST / HTTP/1.1\r\nHost: example.com\r\nContent-Length: 7\r\n\r\n", 5 * time.Minute},
+		{"GET / HTTP/1.1\r\nHost: example.com\r\nTransfer-Encoding: chunked\r\n\r\n", 5 * time.Minute},
+		{"GET / HTTP/1.1\r\nHost: example.com\r\nExpect: 100-continue\r\n\r\n", 5 * time.Minute},
+		{"GET / HTTP/1.1\r\nHost: example.com\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n", 5 * time.Minute},
+	} {
+		var header fasthttp.RequestHeader
+		if err := header.Read(bufio.NewReader(strings.NewReader(tc.head))); err != nil {
+			t.Fatal(err)
+		}
+		got := server.HeaderReceived(&header)
+		if got.ReadTimeout != tc.want || got.WriteTimeout != 0 || got.MaxRequestBodySize != 0 || server.ReadTimeout != time.Second {
+			t.Fatal(tc.head, got)
+		}
+	}
+}
+
+// TestPooledReadBudgetTLS keeps slow bodies and backend responses independent of the header deadline.
+func TestPooledReadBudgetTLS(t *testing.T) {
+	e, addr, cfg, _ := pooledTestEdgeTimeout(t, 100*time.Millisecond)
+	origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/slow" {
+			time.Sleep(300 * time.Millisecond)
+		}
+		if r.Method == "POST" {
+			io.Copy(w, r.Body)
+			return
+		}
+		io.WriteString(w, "done")
+	}))
+	defer origin.Close()
+	publishFixture(t, e, "origin", origin.Listener.Addr().String())
+	c, err := tls.Dial("tcp4", addr, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	c.SetDeadline(time.Now().Add(3 * time.Second))
+	r := bufio.NewReader(c)
+	read := func(want string) {
+		t.Helper()
+		resp, err := http.ReadResponse(r, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		body, err := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		if err != nil || resp.StatusCode != 200 || string(body) != want {
+			t.Fatal(resp.StatusCode, string(body), err)
+		}
+	}
+	io.WriteString(c, "POST / HTTP/1.1\r\nHost: example.com\r\nContent-Length: 7\r\n\r\n")
+	time.Sleep(300 * time.Millisecond)
+	io.WriteString(c, "payload")
+	read("payload")
+	io.WriteString(c, "GET /slow HTTP/1.1\r\nHost: example.com\r\n\r\nGET / HTTP/1.1\r\nHost: example.com\r\n\r\n")
+	read("done")
+	read("done")
+	io.WriteString(c, "GET / HTTP/1.1\r\nHost: example.com\r\n\r\n")
+	read("done")
+	partial, err := tls.Dial("tcp4", addr, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer partial.Close()
+	partial.SetDeadline(time.Now().Add(time.Second))
+	io.WriteString(partial, "GET / HTTP/1.1\r\nHost: ")
+	resp, err := http.ReadResponse(bufio.NewReader(partial), nil)
+	if err == nil {
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusRequestTimeout && resp.StatusCode != http.StatusBadRequest {
+			t.Fatal("partial header did not time out", resp.StatusCode)
+		}
+	}
+	if timeout, ok := err.(net.Error); ok && timeout.Timeout() {
+		t.Fatal("server did not enforce the partial-header deadline", err)
+	}
+}
+
 // pooledTestEdge runs the real TLS multiplexer with a local certificate and ephemeral ports.
 func pooledTestEdge(t *testing.T) (*edge, string, *tls.Config, func()) {
+	t.Helper()
+	return pooledTestEdgeTimeout(t, time.Second)
+}
+
+// pooledTestEdgeTimeout makes header and body deadlines distinguishable in focused TLS checks.
+func pooledTestEdgeTimeout(t *testing.T, timeout time.Duration) (*edge, string, *tls.Config, func()) {
 	t.Helper()
 	authority := httptest.NewTLSServer(http.NotFoundHandler())
 	defer authority.Close()
 	e := new(edge)
 	cfg := authority.TLS.Clone()
 	cfg.NextProtos = []string{"h2", "http/1.1", "acme-tls/1"}
-	base := &http.Server{Handler: e, TLSConfig: cfg, ReadHeaderTimeout: time.Second, IdleTimeout: time.Minute}
+	base := &http.Server{Handler: e, TLSConfig: cfg, ReadHeaderTimeout: timeout, IdleTimeout: time.Minute}
 	srv, err := e.startPooled(base)
 	if err != nil {
 		t.Fatal(err)
