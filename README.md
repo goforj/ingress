@@ -141,7 +141,24 @@ The CLI uses the local image in place of the verified release archive and reuses
 
 ## Forward TCP and UDP
 
-Both Go images can route raw IPv4 traffic by protocol and port. The app handles encryption and authentication. TCP ports 80, 443, and 18081 are reserved.
+Both Go images can route raw IPv4 traffic by protocol and port. The app handles encryption and authentication. Ingress reserves TCP ports 80, 443, and 18081.
+
+### Give an app its own ports
+
+Use a separate container when a project needs to add or remove ports independently of the host's HTTPS proxy. This example forwards TCP and UDP on port 9000 to a game server listening on port 7000. Start the game server on the Docker network `game` with the alias `game-server` first.
+
+```sh
+docker run -d --name game-ports --network game --read-only \
+  --restart unless-stopped --stop-timeout 35 \
+  -p 9000:9000/tcp -p 9000:9000/udp forj-ingress:go \
+  serve --project game \
+  --listeners '{"tcp:9000":"game-server:7000","udp:9000":"game-server:7000"}'
+docker exec game-ports ingress health
+```
+
+On each start, Ingress checks the TCP connection and resolves the UDP destination. Test UDP with a real client. This mode needs no certificates or data volume. To change ports, recreate just this container with the new map. For live route updates, use the shared proxy below.
+
+### Share listeners with HTTPS
 
 Publish only the ports you intend to expose. On a fresh host, this example starts one proxy for HTTPS and both protocols on port 9000. Adding host ports later requires recreating the container.
 
@@ -170,7 +187,7 @@ docker exec forj-ingress ingress remove --project game --listen udp:9000
 
 ### Manage listeners from a deployment script
 
-For a new deployment, use `--listeners` instead of individual `--listen` commands. Supply the complete set for that project. Preview the route table with `check` before applying it.
+On a shared proxy, supply the complete set of listeners for a project. Preview the route table with `check` before applying it.
 
 ```sh
 listeners='{"tcp:9000":"game-server:7000","udp:9000":"game-server:7000"}'
