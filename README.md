@@ -57,6 +57,26 @@ The management commands require trusted Docker access. Removing a route keeps ce
 
 The proxy expects direct client connections. It replaces inbound forwarding headers with the peer address and request details. The default network resolver is Docker's embedded DNS. For a private ACME server, set `INGRESS_ACME_DIRECTORY` to its HTTPS directory URL and mount the trusted root at `/etc/ingress/ca.pem`.
 
+## Try the native Go server
+
+Build the experimental image on a fresh Docker host from this checkout.
+
+```sh
+docker build --target native -t forj-ingress:go .
+```
+
+The Compose deployment branch of GoForj accepts this image on the first deployment. Run the following in your Project checkout.
+
+```sh
+FORJ_INGRESS_IMAGE=forj-ingress:go forj deploy --host deploy@shop.example.com --domain shop.example.com
+```
+
+Use a trusted build. The CLI uses the local image in place of the verified release archive and reuses the container on later deployments. Existing managed proxies stay in place.
+
+The native server uses Go's HTTP reverse proxy for HTTP/1.1 and HTTP/2 clients. It starts ACME issuance on the first TLS handshake for a registered name and stores certificates under `/data/go-acme`. The first connection may need a retry. During a route update, active requests finish on their current upstream. On shutdown the server allows up to 30 seconds for HTTP requests to finish. Upgraded connections such as WebSockets must reconnect after a restart.
+
+The [transport benchmark](bench/records/tcp-pooled/comparison.md) measures a separate TCP relay. The HTTP benchmark uses a separate fasthttp implementation. Neither measures the deployable Go image. Raw TCP and UDP listeners remain experimental lab code.
+
 ## Test locally
 
 ```sh
@@ -64,6 +84,8 @@ go test ./...
 docker build -t forj-ingress:dev .
 ./smoke.sh
 ```
+
+For the native image, run `./smoke.sh forj-ingress:go`. Set `TEST_RENEWAL=1` to wait for a five-minute test certificate to renew.
 
 The smoke test uses a private ACME server on a temporary Docker network. It publishes no ports.
 

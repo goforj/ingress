@@ -23,6 +23,12 @@ issuer.lab.test {
  respond "hello"
 }
 CONFIG
+if [ "${TEST_RENEWAL:-0}" = 1 ]; then
+ sed 's/^ acme_server$/ acme_server {\
+  lifetime 5m\
+ }/' "$tmp/Caddyfile" >"$tmp/short"
+ mv "$tmp/short" "$tmp/Caddyfile"
+fi
 docker run -d --name "$prefix-ca" --network "$net" --network-alias issuer.lab.test -v "$tmp/Caddyfile:/etc/caddy/Caddyfile:ro" caddy@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0 >/dev/null
 sleep 2
 docker cp "$prefix-ca:/data/caddy/pki/authorities/local/root.crt" "$tmp/ca.pem"
@@ -36,7 +42,8 @@ manage() { docker exec "$proxy" ingress "$@"; }
 check() {
  for i in $(seq 1 30); do
   if manage status --domain "$1" 2>/dev/null; then
-   docker exec "$proxy" curl -fsS --cacert /etc/ingress/ca.pem "https://$1/" | grep hello
+   docker run --rm --network "$net" -v "$tmp/ca.pem:/ca.pem:ro" --entrypoint curl \
+    "$(awk '/^FROM nginx:/{print $2}' Dockerfile)" -fsS --cacert /ca.pem "https://$1/" | grep hello
    return
   fi
   sleep 1
@@ -57,5 +64,16 @@ check shop.lab.test
 docker rm -f "$proxy" >/dev/null
 start
 check shop.lab.test
+if [ "${TEST_RENEWAL:-0}" = 1 ]; then
+ before=$(manage status --domain shop.lab.test)
+ for i in $(seq 1 140); do
+  sleep 2
+  after=$(manage status --domain shop.lab.test)
+  if [ "$before" != "$after" ]; then break; fi
+ done
+ test "$before" != "$after"
+ echo "Renewed $after"
+ check shop.lab.test
+fi
 manage remove --project shop --domain shop.lab.test
 test "$(manage list)" = '[]'

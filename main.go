@@ -1,4 +1,4 @@
-// Package main manages a shared NGINX proxy from short-lived Docker exec commands.
+// Package main manages a shared ingress proxy from short-lived Docker exec commands.
 package main
 
 import (

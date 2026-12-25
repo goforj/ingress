@@ -67,19 +67,24 @@ func install(data []byte) error {
 	if err := errors.Join(w, f.Sync(), f.Close()); err != nil {
 		return err
 	}
+	if native() {
+		return os.Rename(f.Name(), configPath)
+	}
 	if out, err := exec.Command("nginx", "-t", "-c", f.Name()).CombinedOutput(); err != nil {
 		return fmt.Errorf("validate NGINX: %w: %s", err, out)
 	}
 	return os.Rename(f.Name(), configPath)
 }
 
-// serve lets NGINX handle signals directly as PID 1.
+// serve releases the startup lock before handing signal handling to the selected server.
 func serve() error {
 	if err := os.MkdirAll("/data/acme", 0700); err != nil {
 		return err
 	}
-	if err := os.Chown("/data/acme", 101, 101); err != nil {
-		return err
+	if !native() {
+		if err := os.Chown("/data/acme", 101, 101); err != nil {
+			return err
+		}
 	}
 	lock, err := acquire()
 	if err != nil {
@@ -97,6 +102,10 @@ func serve() error {
 	if err := install(data); err != nil {
 		return err
 	}
+	if native() {
+		lock.Close()
+		return serveNative(routes)
+	}
 	return syscall.Exec("/usr/sbin/nginx", []string{"nginx", "-c", configPath, "-g", "daemon off;"}, os.Environ())
 }
 
@@ -113,13 +122,16 @@ func healthy(version string) error {
 		return err
 	}
 	if resp.StatusCode != 200 || len(body) != 64 || (version != "" && string(body) != version) {
-		return errors.New("NGINX has not activated the requested configuration")
+		return errors.New("ingress has not activated the requested configuration")
 	}
 	return nil
 }
 
 // reload requires the new workers to acknowledge a change before reporting success.
 func reload(version string) error {
+	if native() {
+		return reloadNative(version)
+	}
 	if out, err := exec.Command("nginx", "-s", "reload", "-c", configPath).CombinedOutput(); err != nil {
 		return fmt.Errorf("reload NGINX: %w: %s", err, out)
 	}
@@ -158,7 +170,7 @@ func apply(routes []route) error {
 	return nil
 }
 
-// status inspects the certificate actually served by NGINX, including its expiration.
+// status checks the live certificate so stale cache files cannot mask failed issuance.
 func status(host string) error {
 	if !domain(host) {
 		return errors.New("expected --domain")
