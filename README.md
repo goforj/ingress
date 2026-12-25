@@ -236,18 +236,20 @@ The client used 512 persistent TLS 1.3 connections to fetch 1 KiB responses over
 
 ### HTTP redirects with the pooled listener
 
-The [redirect comparison](bench/records/plain-scratch/comparison.md) used 64 persistent connections and two six-second trials per proxy. The client requested `GET /` and checked the status and HTTPS destination. The [local handler benchmark](bench/README.md#check-buffer-reuse) covers longer paths and query strings separately.
+The pooled listener lets other connections run before reading the next request when it has more than two connections per Go processor. [Yielding on every redirect](bench/records/redirect-4-yield/comparison.md) cost 7.4% throughput at four clients. The listener uses the connection count as a rough measure of load, so idle clients count too.
 
-| Metric | GoForj | Traefik | Caddy | NGINX |
+Each cell shows **redirects/s, p99 latency (ms) and peak memory (MiB)**. The client checked the status and HTTPS destination for `GET /`. Each proxy had two CPUs and ran twice in opposite orders, for six seconds per trial at 64 clients and four seconds at the other loads.
+
+| Persistent clients | GoForj | Traefik | Caddy | NGINX |
 |---|---:|---:|---:|---:|
-| Before, redirects/s | 371,673 | 147,332 | 149,450 | 410,354 |
-| Before, p99 (ms) | 0.45 | 1.84 | 1.88 | 0.23 |
-| Before, peak memory (MiB) | 12.22 | 44.08 | 24.07 | 5.90 |
-| After, redirects/s | 373,931 | 147,271 | 150,636 | 411,885 |
-| After, p99 (ms) | 0.45 | 1.85 | 1.87 | 0.21 |
-| After, peak memory (MiB) | 8.39 | 44.59 | 23.53 | 5.88 |
+| [4, Before](bench/records/redirect-4-before/report.md) | 233,236 / 0.04 / 5.66 | 132,398 / 0.13 / 41.75 | 137,612 / 0.13 / 22.69 | 276,631 / 0.02 / 5.15 |
+| [4, After](bench/records/redirect-4-guarded/comparison.md) | 226,914 / 0.04 / 7.69 | 131,792 / 0.13 / 39.40 | 138,825 / 0.13 / 22.97 | 256,665 / 0.04 / 5.12 |
+| [64, Before](bench/records/redirect-64-before/report.md) | 375,075 / 0.44 / 8.42 | 147,201 / 1.85 / 41.82 | 150,029 / 1.87 / 24.43 | 411,202 / 0.21 / 5.79 |
+| [64, After](bench/records/redirect-64-guarded/comparison.md) | 392,749 / 0.27 / 8.78 | 147,305 / 1.85 / 42.70 | 149,682 / 1.89 / 24.25 | 411,074 / 0.23 / 5.90 |
+| [512, Before](bench/records/redirect-512-before/report.md) | 355,308 / 2.16 / 13.93 | 133,595 / 9.97 / 63.14 | 152,700 / 6.59 / 37.98 | 401,423 / 1.81 / 9.69 |
+| [512, After](bench/records/redirect-512-guarded/comparison.md) | 390,470 / 1.94 / 19.10 | 132,624 / 10.04 / 63.50 | 150,444 / 6.67 / 38.20 | 397,802 / 1.78 / 9.57 |
 
-Earlier runs measured [the switch to a pooled listener](bench/records/redirect-pooled/comparison.md) and [20-second trials](bench/records/redirect-sustained/report.md). A separate [buffer recycling experiment](bench/records/plain-reuse/comparison.md) used the same redirect handler with aggressive memory reduction enabled.
+[Linux read and write counts](bench/records/redirect-guarded-profile/comparison.md) · [Earlier handler change](bench/records/plain-scratch/comparison.md) · [20-second trials](bench/records/redirect-sustained/report.md) · [Longer paths and queries](bench/README.md#check-buffer-reuse)
 
 ### Mixed API and HTTPS with a larger upstream buffer
 

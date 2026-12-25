@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/http/httptrace"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -372,5 +373,63 @@ func BenchmarkPooledRedirect(b *testing.B) {
 				b.Fatal("unexpected redirect")
 			}
 		})
+	}
+}
+
+// TestRedirectKeepAlive checks that each idle transition preserves the next request's routing.
+func TestRedirectKeepAlive(t *testing.T) {
+	e := new(edge)
+	if err := e.publish([]route{{Project: "app", Domain: "example.com", Upstream: "web:3000"}}); err != nil {
+		t.Fatal(err)
+	}
+	// Three open connections exercise both sides of the two-per-processor threshold.
+	previous := runtime.GOMAXPROCS(1)
+	defer runtime.GOMAXPROCS(previous)
+	server := e.redirectServer(&http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusNoContent)
+	})})
+	for range 3 {
+		client, peer := net.Pipe()
+		done := make(chan error, 1)
+		go func() { done <- server.ServeConn(peer) }()
+		t.Cleanup(func() {
+			client.Close()
+			if err := <-done; err != nil && err != io.ErrClosedPipe {
+				t.Error(err)
+			}
+		})
+		checkRedirectSequence(t, client)
+	}
+}
+
+// checkRedirectSequence verifies the ACME fallback between two redirects on one socket.
+func checkRedirectSequence(t *testing.T, client net.Conn) {
+	t.Helper()
+	if err := client.SetDeadline(time.Now().Add(3 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	reader := bufio.NewReader(client)
+	for _, tc := range []struct {
+		path     string
+		status   int
+		location string
+	}{
+		{"/first", 308, "https://example.com/first"},
+		{"/.well-known/acme-challenge/token", 204, ""},
+		{"/last?q=1", 308, "https://example.com/last?q=1"},
+	} {
+		if _, err := io.WriteString(client, "GET "+tc.path+" HTTP/1.1\r\nHost: example.com\r\n\r\n"); err != nil {
+			t.Fatal(err)
+		}
+		resp, err := http.ReadResponse(reader, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := resp.Body.Close(); err != nil {
+			t.Fatal(err)
+		}
+		if resp.StatusCode != tc.status || resp.Header.Get("Location") != tc.location {
+			t.Fatalf("%s returned %d with location %q", tc.path, resp.StatusCode, resp.Header.Get("Location"))
+		}
 	}
 }

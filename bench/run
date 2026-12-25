@@ -36,6 +36,7 @@ CASES = {
 
 
 DEFAULTS = list(CASES)
+SCALABLE = ("http", "tls", "api")
 CASES["tls2k"] = 2000
 CASES["hold50k"] = 50000
 
@@ -104,12 +105,25 @@ def package_native(folder, profile=False):
                 tar.add(path, arcname=path.relative_to(root))
 
 
-def run(args, baseline):
+def workload_clients(names, clients, baseline=None):
+    if clients is None and baseline and len(baseline["cases"]) == 1:
+        name, count = next(iter(baseline["cases"].items()))
+        if names == [name] and name in SCALABLE:
+            clients = count
+    if clients is None:
+        return {name: CASES[name] for name in names or DEFAULTS}
+    if not names or len(names) != 1 or names[0] not in SCALABLE:
+        raise ValueError("Use --clients with one case: http, tls or api")
+    if not 1 <= clients <= 2048:
+        raise ValueError("Use 1 to 2048 clients")
+    return {names[0]: clients}
+
+
+def run(args, baseline, cases):
     if not args.host and platform.system() != "Linux":
         raise ValueError("Use --host USER@HOST to run on a Linux Docker host")
     if args.host and not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.@-]*", args.host):
         raise ValueError("Use an SSH host or alias")
-    cases = {name: CASES[name] for name in args.cases or DEFAULTS}
     image = next(
         line.split()[1]
         for line in (ROOT.parent / "Dockerfile").read_text().splitlines()
@@ -225,6 +239,11 @@ def main():
         + ". The default excludes tls2k and hold50k.",
     )
     parser.add_argument(
+        "--clients",
+        type=int,
+        help="Override concurrency for one http, tls or api case (1 to 2048)",
+    )
+    parser.add_argument(
         "--seconds", type=int, help="Seconds per proxy and case (default 10)"
     )
     parser.add_argument(
@@ -255,11 +274,12 @@ def main():
         args.native
         or args.host
         or args.cases
+        or args.clients is not None
         or args.seconds is not None
         or args.repeat is not None
     ):
         parser.error(
-            "--report reads saved settings. Omit --native, --pooled, --profile, --host, --cases, --seconds and --repeat."
+            "--report reads saved settings. Omit --native, --pooled, --profile, --host, --cases, --clients, --seconds and --repeat."
         )
     if args.cases and len(set(args.cases)) != len(args.cases):
         parser.error("Use --repeat to repeat workloads")
@@ -290,7 +310,11 @@ def main():
             args.repeat = 2
         if not 1 <= args.seconds <= 300 or not 1 <= args.repeat <= 10:
             parser.error("Use 1 to 300 seconds and 1 to 10 trials")
-        dest = args.report or run(args, baseline)
+        try:
+            cases = workload_clients(args.cases, args.clients, baseline)
+        except ValueError as err:
+            parser.error(str(err))
+        dest = args.report or run(args, baseline, cases)
         ok = render(dest, display=True)
         if args.compare:
             ok = render(dest, args.compare)

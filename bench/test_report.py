@@ -378,10 +378,29 @@ class Reports(unittest.TestCase):
         self.assertNotIn("tls2k", runner["DEFAULTS"])
         self.assertEqual(proxies.engines("tls2k"), tuple(proxies.NAMES))
 
+    def test_client_override(self):
+        runner = runpy.run_path(str(Path(__file__).with_name("run")))
+        select = runner["workload_clients"]
+        self.assertEqual(select(["http"], None), {"http": 64})
+        self.assertEqual(list(select(None, None)), runner["DEFAULTS"])
+        for mode in ("http", "api", "tls"):
+            for count in (1, 512, 2048):
+                self.assertEqual(select([mode], count), {mode: count})
+        baseline = {"cases": {"http": 4}}
+        self.assertEqual(select(["http"], None, baseline), {"http": 4})
+        self.assertEqual(select(["http"], 8, baseline), {"http": 8})
+        self.assertEqual(select(["tls"], None, baseline), select(["tls"], None))
+
     def test_cli_rejects_conflicting_settings(self):
         runner = Path(__file__).with_name("run").resolve()
         for args in (
             ["--report", "run", "--host", "lab"],
+            ["--report", "run", "--clients", "2"],
+            ["--clients", "1"],
+            ["--cases", "tls", "api", "--clients", "1"],
+            ["--cases", "hold", "--clients", "2"],
+            ["--cases", "http", "--clients", "0"],
+            ["--cases", "api", "--clients", "2049"],
             ["--cases", "api", "api"],
             ["--repeat", "0"],
             ["--seconds", "301"],

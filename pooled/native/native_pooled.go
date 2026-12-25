@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"runtime"
 	"slices"
 	"strings"
 	"time"
@@ -110,9 +111,22 @@ func (e *edge) tlsService(s *http.Server) (func() error, func(context.Context) e
 
 // redirectService keeps the management listener separate from the pooled public listener.
 func (e *edge) redirectService(s *http.Server) (func() error, func(context.Context) error) {
+	f := e.redirectServer(s)
+	return func() error { return f.ListenAndServe(s.Addr) }, f.ShutdownWithContext
+}
+
+// redirectServer shares the public listener between redirects and certificate challenges.
+func (e *edge) redirectServer(s *http.Server) *fasthttp.Server {
 	f := pooled.Server(e.redirectHandler(s.Handler))
 	f.ReadTimeout = s.ReadHeaderTimeout
-	return func() error { return f.ListenAndServe(s.Addr) }, f.ShutdownWithContext
+	// With few peers the scheduling cost outweighs the saved nonblocking read.
+	yieldAbove := uint32(2 * runtime.GOMAXPROCS(0))
+	f.ConnState = func(_ net.Conn, state fasthttp.ConnState) {
+		if state == fasthttp.StateIdle && f.GetCurrentConcurrency() > yieldAbove {
+			runtime.Gosched()
+		}
+	}
+	return f
 }
 
 // redirectHandler handles ordinary paths without acquiring a backend or parsing a second URL.

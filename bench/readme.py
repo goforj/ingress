@@ -123,17 +123,36 @@ def snapshot():
         "",
         "### HTTP redirects with the pooled listener",
         "",
-        "The [redirect comparison](bench/records/plain-scratch/comparison.md) used 64 persistent connections and two six-second trials per proxy. The client requested `GET /` and checked the status and HTTPS destination. The [local handler benchmark](bench/README.md#check-buffer-reuse) covers longer paths and query strings separately.",
+        "The pooled listener lets other connections run before reading the next request when it has more than two connections per Go processor. [Yielding on every redirect](bench/records/redirect-4-yield/comparison.md) cost 7.4% throughput at four clients. The listener uses the connection count as a rough measure of load, so idle clients count too.",
         "",
-        row("Metric", NAMES.values()),
+        "Each cell shows **redirects/s, p99 latency (ms) and peak memory (MiB)**. The client checked the status and HTTPS destination for `GET /`. Each proxy had two CPUs and ran twice in opposite orders, for six seconds per trial at 64 clients and four seconds at the other loads.",
+        "",
+        row("Persistent clients", NAMES.values()),
         divider,
     ]
-    for record, label in (("plain-before", "Before"), ("plain-scratch", "After")):
-        _, _, redirects = report.load(ROOT / "records" / record)
-        lines.extend(metrics(report.group(redirects), "http", label, "redirects/s"))
+    for clients in (4, 64, 512):
+        for variant, label, page in (
+            ("before", "Before", "report"),
+            ("guarded", "After", "comparison"),
+        ):
+            record = f"redirect-{clients}-{variant}"
+            _, _, samples = report.load(ROOT / "records" / record)
+            groups = report.group(samples)
+            cells = []
+            for key in NAMES:
+                runs = groups["http", key]
+                cells.append(
+                    " / ".join(
+                        report.cell(runs, field)
+                        for field in ("rate", "p99_us", "peak_bytes")
+                    )
+                )
+            lines.append(
+                row(f"[{clients}, {label}](bench/records/{record}/{page}.md)", cells)
+            )
     lines += [
         "",
-        "Earlier runs measured [the switch to a pooled listener](bench/records/redirect-pooled/comparison.md) and [20-second trials](bench/records/redirect-sustained/report.md). A separate [buffer recycling experiment](bench/records/plain-reuse/comparison.md) used the same redirect handler with aggressive memory reduction enabled.",
+        "[Linux read and write counts](bench/records/redirect-guarded-profile/comparison.md) · [Earlier handler change](bench/records/plain-scratch/comparison.md) · [20-second trials](bench/records/redirect-sustained/report.md) · [Longer paths and queries](bench/README.md#check-buffer-reuse)",
         "",
         "### Mixed API and HTTPS with a larger upstream buffer",
         "",

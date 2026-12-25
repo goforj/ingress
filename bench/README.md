@@ -75,6 +75,13 @@ The two deployable images share TCP and UDP code. The standalone HTTP handler re
 ./bench/run --host docker@lab --native --cases http tcp hold udp --seconds 5 --repeat 2
 ```
 
+Use `--clients` with a single `http`, `tls` or `api` workload to test 1 to 2,048 concurrent clients. A comparison reuses the saved client count.
+
+```sh
+./bench/run --host docker@lab --pooled --cases http --clients 512 --record busy
+./bench/run --host docker@lab --compare bench/records/busy
+```
+
 The earlier two-proxy [pooled HTTPS results](records/pooled-native-clean/report.md) and [native transport results](records/native-transport/report.md) used the case selections above. New runs also test Traefik and Caddy. Each `plan.json` identifies the source commit and records whether the working tree had local changes. Choose a run with `"dirty": false` when you need to check out the exact source. Earlier experiments with local changes can still be replayed from their saved samples.
 
 Run `./bench/run --host docker@lab` for all default cases against the standalone proxy. By default, each proxy gets ten seconds per timed workload in each of two trials. The second trial reverses proxy order. Clients warm their connections before timing and wait for a complete reply before sending the next request.
@@ -122,7 +129,15 @@ go tool pprof -top "$run_dir/tcp-1.cpu.pprof"
 
 CPU profiles stay in the results directory when you save a named record. For a throughput comparison, repeat the same image choice without `--profile`. Use `--native` explicitly for the standard image.
 
-The [pooled redirect profile](records/redirect-counters/report.md) recorded about two reads and one write per verified request. The CPU samples attributed about 76% of time to Linux system calls, including kernel work, and under 2% to the redirect handler. Reproduce the profile with the same client count and duration.
+The [4-client](records/redirect-4-yield/comparison.md), [64-client](records/redirect-64-yield/comparison.md) and [512-client](records/redirect-512-yield/comparison.md) experiments yielded after every response. To repeat the comparison with the current listener, run the following command for each client count.
+
+```sh
+for clients in 4 64 512; do
+    ./bench/run --host docker@lab --compare "bench/records/redirect-$clients-before"
+done
+```
+
+The [guarded listener profile](records/redirect-guarded-profile/comparison.md) and [unconditional yield profile](records/redirect-yield-profile/comparison.md) show what changed when the pooled listener yielded between requests. With 64 persistent clients, Linux counted 2.00 reads per redirect before the change and 1.01 after it. Writes held at 1.00 and neither run triggered garbage collection. The Linux counters omit some socket operations. Reproduce the profile with the same client count and duration.
 
 ```sh
 ./bench/run --host docker@lab --profile --pooled --cases http --seconds 6 --repeat 1
