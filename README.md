@@ -15,7 +15,7 @@ The preview's [pooled HTTP/1.1 build](https://github.com/goforj/ingress/tree/ben
   <img src="docs/images/throughput.svg" alt="Verified requests per second for GoForj, Traefik, Caddy and NGINX. The benchmark tables below give the results for all four proxies.">
 </picture>
 
-[Latency and memory](#benchmarks) · [All ten workloads](#complete-workload-sweep) · [Reproduce the charts](https://github.com/goforj/ingress/blob/8641e66164a5914d76cbeb9c01829fbab09bb7ab/README.md#run-the-comparison)
+[Latency and memory](#benchmarks) · [All ten workloads](#complete-workload-sweep) · [Reproduce the charts](https://github.com/goforj/ingress/blob/1bc39cd8a8c87efaa964a9d9d95c55a41c8b11ce/README.md#run-the-comparison)
 
 ## Install the image
 
@@ -97,7 +97,9 @@ forj deploy \
   --ingress native
 ```
 
-The CLI verifies the pinned source and builds the standard Go proxy on the host. Run `forj deploy` for later releases. Other projects can share the proxy with `--domain`. The preview leaves existing NGINX and Caddy installations in place.
+Use `--ingress native` for Go's standard HTTP server. For the build in the charts, use `--ingress pooled` on the first deployment. Review its [HTTP/1.1 limits](https://github.com/goforj/ingress/blob/1bc39cd8a8c87efaa964a9d9d95c55a41c8b11ce/README.md#pooled-http11) and [compare both Go builds](https://github.com/goforj/ingress/blob/1bc39cd8a8c87efaa964a9d9d95c55a41c8b11ce/bench/README.md#compare-the-two-go-images).
+
+The CLI verifies the pinned Go modules and builds the image on the host. Run `forj deploy` for later releases. Other projects can share the proxy with `--domain`. The first managed HTTPS deployment defaults to NGINX v0.1.0. Choosing a different proxy leaves the existing installation in place and stops the deployment.
 
 If your app also listens on port 7000, forward TCP and UDP from port 9000 through a separate project proxy.
 
@@ -108,7 +110,7 @@ forj deploy \
 forj deploy:status
 ```
 
-These ports bind to **all IPv4 interfaces** by default. Your app handles encryption and authentication. Run `forj deploy --publish none` to close them and keep HTTPS. See [how to route traffic to a named app](https://github.com/goforj/goforj/blob/2f3b4fbb65353973e88038fa3e1a5315624d666d/docs/context/compose-deployment.md#publish-tcp-and-udp-ports).
+These ports bind to **all IPv4 interfaces** by default. Your app handles encryption and authentication. Run `forj deploy --publish none` to close them and keep HTTPS. See [how to route traffic to a named app](https://github.com/goforj/goforj/blob/ea91c3093bdee690ce02954e2b2426b09aae4338/docs/context/compose-deployment.md#publish-tcp-and-udp-ports).
 
 ### Test the pooled preview privately
 
@@ -125,11 +127,11 @@ See the [HTTP/1.1 limits](https://github.com/goforj/ingress/tree/bench/ingress-w
 
 ## Benchmarks
 
-The **pooled Go preview**, Traefik 3.8.3, Caddy 2.11.9, and NGINX 1.30.9 ran one at a time on the same Linux host. Each proxy had two CPUs and the same backend. The client checked each response before sending the next request. The charts show [short, closed-loop tests](https://github.com/goforj/ingress/blob/8641e66164a5914d76cbeb9c01829fbab09bb7ab/bench/README.md#interpret-the-numbers). Each chart column starts at zero and uses its own scale. Rates, p99 latency and CPU time are medians across trials. Peak memory is the highest sample across trials.
+The **pooled Go preview**, Traefik 3.8.3, Caddy 2.11.9, and NGINX 1.30.9 ran one at a time on the same Linux host. Each proxy had two CPUs and the same backend. The client checked each response before sending the next request. The charts show [short, closed-loop tests](https://github.com/goforj/ingress/blob/1bc39cd8a8c87efaa964a9d9d95c55a41c8b11ce/bench/README.md#interpret-the-numbers). Each chart column starts at zero and uses its own scale. Rates, p99 latency and CPU time are medians across trials. Peak memory is the highest sample across trials.
 
 ### Mixed API and persistent HTTPS
 
-The mixed API test used 128 clients cycling through two GETs, a 4 KiB POST and a request for a missing resource. The HTTPS test used 512 clients fetching 1 KiB responses over persistent TLS 1.3 connections. Both used HTTP/1.1. The [two 5-second trials](https://github.com/goforj/ingress/blob/8641e66164a5914d76cbeb9c01829fbab09bb7ab/bench/records/tls-api-stable/report.md) ran in opposite proxy orders.
+The mixed API test used 128 clients cycling through two GETs, a 4 KiB POST and a request for a missing resource. The HTTPS test used 512 clients fetching 1 KiB responses over persistent TLS 1.3 connections. Both used HTTP/1.1. The [two 5-second trials](https://github.com/goforj/ingress/blob/1bc39cd8a8c87efaa964a9d9d95c55a41c8b11ce/bench/records/tls-api-stable/report.md) ran in opposite proxy orders.
 
 ![Requests per second for mixed API and persistent HTTPS. The fastest rate in each row is bold.](docs/images/requests.svg)
 
@@ -167,63 +169,63 @@ With 128 API clients, GoForj served the most requests per second and used the le
 
 ### HTTP redirects
 
-NGINX led at [4 clients](https://github.com/goforj/ingress/blob/8641e66164a5914d76cbeb9c01829fbab09bb7ab/bench/records/redirect-4-stable/comparison.md). GoForj served the most redirects per second at [64 clients](https://github.com/goforj/ingress/blob/8641e66164a5914d76cbeb9c01829fbab09bb7ab/bench/records/redirect-64-stable/comparison.md) and [512 clients](https://github.com/goforj/ingress/blob/8641e66164a5914d76cbeb9c01829fbab09bb7ab/bench/records/redirect-512-stable/comparison.md).
+NGINX led at [4 clients](https://github.com/goforj/ingress/blob/1bc39cd8a8c87efaa964a9d9d95c55a41c8b11ce/bench/records/redirect-4-stable/comparison.md). GoForj served the most redirects per second at [64 clients](https://github.com/goforj/ingress/blob/1bc39cd8a8c87efaa964a9d9d95c55a41c8b11ce/bench/records/redirect-64-stable/comparison.md) and [512 clients](https://github.com/goforj/ingress/blob/1bc39cd8a8c87efaa964a9d9d95c55a41c8b11ce/bench/records/redirect-512-stable/comparison.md).
 
 ![Redirects per second with 4, 64 and 512 persistent clients. The fastest rate in each row is bold.](docs/images/redirects.svg)
 
-The [shared worker comparisons](https://github.com/goforj/ingress/blob/8641e66164a5914d76cbeb9c01829fbab09bb7ab/bench/README.md#shared-redirect-workers) used two four-second trials at four clients and four eight-second trials at each higher count. The client checked the HTTPS destination and status code for every GET. Traefik returned 301 and the other proxies returned 308.
+The [shared worker comparisons](https://github.com/goforj/ingress/blob/1bc39cd8a8c87efaa964a9d9d95c55a41c8b11ce/bench/README.md#shared-redirect-workers) used two four-second trials at four clients and four eight-second trials at each higher count. The client checked the HTTPS destination and status code for every GET. Traefik returned 301 and the other proxies returned 308.
 
 <details>
 <summary>Rates, latency, CPU and peak memory</summary>
 
 | Redirects/s | GoForj | Traefik | Caddy | NGINX |
 |---|---:|---:|---:|---:|
-| [4 clients](https://github.com/goforj/ingress/blob/8641e66164a5914d76cbeb9c01829fbab09bb7ab/bench/records/redirect-4-stable/comparison.md) | 227,886 | 133,122 | 138,854 | 271,614 |
-| [64 clients](https://github.com/goforj/ingress/blob/8641e66164a5914d76cbeb9c01829fbab09bb7ab/bench/records/redirect-64-stable/comparison.md) | 432,723 | 147,285 | 150,422 | 412,181 |
-| [512 clients](https://github.com/goforj/ingress/blob/8641e66164a5914d76cbeb9c01829fbab09bb7ab/bench/records/redirect-512-stable/comparison.md) | 449,360 | 133,623 | 151,975 | 402,276 |
+| [4 clients](https://github.com/goforj/ingress/blob/1bc39cd8a8c87efaa964a9d9d95c55a41c8b11ce/bench/records/redirect-4-stable/comparison.md) | 227,886 | 133,122 | 138,854 | 271,614 |
+| [64 clients](https://github.com/goforj/ingress/blob/1bc39cd8a8c87efaa964a9d9d95c55a41c8b11ce/bench/records/redirect-64-stable/comparison.md) | 432,723 | 147,285 | 150,422 | 412,181 |
+| [512 clients](https://github.com/goforj/ingress/blob/1bc39cd8a8c87efaa964a9d9d95c55a41c8b11ce/bench/records/redirect-512-stable/comparison.md) | 449,360 | 133,623 | 151,975 | 402,276 |
 
 | p99 latency (ms) | GoForj | Traefik | Caddy | NGINX |
 |---|---:|---:|---:|---:|
-| [4 clients](https://github.com/goforj/ingress/blob/8641e66164a5914d76cbeb9c01829fbab09bb7ab/bench/records/redirect-4-stable/comparison.md) | 0.04 | 0.13 | 0.13 | 0.03 |
-| [64 clients](https://github.com/goforj/ingress/blob/8641e66164a5914d76cbeb9c01829fbab09bb7ab/bench/records/redirect-64-stable/comparison.md) | 0.30 | 1.85 | 1.87 | 0.20 |
-| [512 clients](https://github.com/goforj/ingress/blob/8641e66164a5914d76cbeb9c01829fbab09bb7ab/bench/records/redirect-512-stable/comparison.md) | 1.71 | 9.96 | 6.52 | 1.72 |
+| [4 clients](https://github.com/goforj/ingress/blob/1bc39cd8a8c87efaa964a9d9d95c55a41c8b11ce/bench/records/redirect-4-stable/comparison.md) | 0.04 | 0.13 | 0.13 | 0.03 |
+| [64 clients](https://github.com/goforj/ingress/blob/1bc39cd8a8c87efaa964a9d9d95c55a41c8b11ce/bench/records/redirect-64-stable/comparison.md) | 0.30 | 1.85 | 1.87 | 0.20 |
+| [512 clients](https://github.com/goforj/ingress/blob/1bc39cd8a8c87efaa964a9d9d95c55a41c8b11ce/bench/records/redirect-512-stable/comparison.md) | 1.71 | 9.96 | 6.52 | 1.72 |
 
 | CPU per request (µs) | GoForj | Traefik | Caddy | NGINX |
 |---|---:|---:|---:|---:|
-| [4 clients](https://github.com/goforj/ingress/blob/8641e66164a5914d76cbeb9c01829fbab09bb7ab/bench/records/redirect-4-stable/comparison.md) | 7.16 | 14.67 | 13.99 | 5.74 |
-| [64 clients](https://github.com/goforj/ingress/blob/8641e66164a5914d76cbeb9c01829fbab09bb7ab/bench/records/redirect-64-stable/comparison.md) | 4.61 | 13.48 | 13.15 | 4.84 |
-| [512 clients](https://github.com/goforj/ingress/blob/8641e66164a5914d76cbeb9c01829fbab09bb7ab/bench/records/redirect-512-stable/comparison.md) | 4.44 | 14.89 | 13.07 | 4.96 |
+| [4 clients](https://github.com/goforj/ingress/blob/1bc39cd8a8c87efaa964a9d9d95c55a41c8b11ce/bench/records/redirect-4-stable/comparison.md) | 7.16 | 14.67 | 13.99 | 5.74 |
+| [64 clients](https://github.com/goforj/ingress/blob/1bc39cd8a8c87efaa964a9d9d95c55a41c8b11ce/bench/records/redirect-64-stable/comparison.md) | 4.61 | 13.48 | 13.15 | 4.84 |
+| [512 clients](https://github.com/goforj/ingress/blob/1bc39cd8a8c87efaa964a9d9d95c55a41c8b11ce/bench/records/redirect-512-stable/comparison.md) | 4.44 | 14.89 | 13.07 | 4.96 |
 
 | Peak memory (MiB) | GoForj | Traefik | Caddy | NGINX |
 |---|---:|---:|---:|---:|
-| [4 clients](https://github.com/goforj/ingress/blob/8641e66164a5914d76cbeb9c01829fbab09bb7ab/bench/records/redirect-4-stable/comparison.md) | 7.44 | 38.57 | 23.72 | 5.14 |
-| [64 clients](https://github.com/goforj/ingress/blob/8641e66164a5914d76cbeb9c01829fbab09bb7ab/bench/records/redirect-64-stable/comparison.md) | 6.73 | 44.18 | 25.00 | 5.96 |
-| [512 clients](https://github.com/goforj/ingress/blob/8641e66164a5914d76cbeb9c01829fbab09bb7ab/bench/records/redirect-512-stable/comparison.md) | 12.25 | 64.01 | 38.27 | 9.60 |
+| [4 clients](https://github.com/goforj/ingress/blob/1bc39cd8a8c87efaa964a9d9d95c55a41c8b11ce/bench/records/redirect-4-stable/comparison.md) | 7.44 | 38.57 | 23.72 | 5.14 |
+| [64 clients](https://github.com/goforj/ingress/blob/1bc39cd8a8c87efaa964a9d9d95c55a41c8b11ce/bench/records/redirect-64-stable/comparison.md) | 6.73 | 44.18 | 25.00 | 5.96 |
+| [512 clients](https://github.com/goforj/ingress/blob/1bc39cd8a8c87efaa964a9d9d95c55a41c8b11ce/bench/records/redirect-512-stable/comparison.md) | 12.25 | 64.01 | 38.27 | 9.60 |
 
 </details>
 
 ### Complete workload sweep
 
-This [separate run](https://github.com/goforj/ingress/blob/8641e66164a5914d76cbeb9c01829fbab09bb7ab/bench/observations/runtime-sweep/report.md) used an earlier working tree with local changes. GoForj passed all ten workloads. Rates are medians of two trials. The last row counts connections that still responded after the idle interval.
+The [pooled build at `486fcca`](https://github.com/goforj/ingress/commit/486fccaabb65c4ecd4469b97a4a3f2bd06413183) passed 10 of 10 workloads. This [separate run](https://github.com/goforj/ingress/blob/1bc39cd8a8c87efaa964a9d9d95c55a41c8b11ce/bench/observations/pooled-sweep-486fcca/report.md) used 4 trials per proxy, alternating proxy order. Rates are medians. The last row counts connections that still responded after the idle interval.
 
 ![Verified operations per second and idle connection counts across all ten workloads.](docs/images/workloads.svg)
 
-Stock Caddy has no raw TCP or UDP listener. Traefik had 541 UDP verification errors, so its rate is marked **FAIL**. [Raw samples](https://github.com/goforj/ingress/blob/8641e66164a5914d76cbeb9c01829fbab09bb7ab/bench/observations/runtime-sweep/samples.jsonl) · [CSV](https://github.com/goforj/ingress/blob/8641e66164a5914d76cbeb9c01829fbab09bb7ab/bench/observations/runtime-sweep/results.csv)
+Stock Caddy has no raw TCP or UDP listener. **FAIL** means at least one trial failed verification. [TCP and UDP by client count](https://github.com/goforj/ingress/blob/1bc39cd8a8c87efaa964a9d9d95c55a41c8b11ce/bench/README.md#tcp-and-udp-by-client-count) · [Error counts](https://github.com/goforj/ingress/blob/1bc39cd8a8c87efaa964a9d9d95c55a41c8b11ce/bench/observations/pooled-sweep-486fcca/report.md#total-errors) · [Samples](https://github.com/goforj/ingress/blob/1bc39cd8a8c87efaa964a9d9d95c55a41c8b11ce/bench/observations/pooled-sweep-486fcca/samples.jsonl) · [CSV](https://github.com/goforj/ingress/blob/1bc39cd8a8c87efaa964a9d9d95c55a41c8b11ce/bench/observations/pooled-sweep-486fcca/results.csv)
 
 <details>
 <summary>Workload sizes and all values</summary>
 
 | Operations/s | GoForj | Traefik | Caddy | NGINX |
 |---|---:|---:|---:|---:|
-| HTTPS, 1 KiB | 114,208 | 49,876 | 37,738 | 114,331 |
-| Mixed API | 135,861 | 57,406 | 41,991 | 134,223 |
-| Upload, 1 MiB | 3,110 | 3,024 | 2,896 | 2,171 |
-| Download, 1 MiB | 2,512 | 2,454 | 2,444 | 1,209 |
-| Event streams | 314 | 314 | 313 | 310 |
-| Fresh TLS connections | 8,296 | 6,948 | 6,553 | 5,833 |
-| HTTP redirects | 429,032 | 147,353 | 148,203 | 408,355 |
-| TCP relay | 178,606 | 135,229 | N/A | 164,481 |
-| UDP echoes | 235,955 | FAIL | N/A | 203,456 |
+| HTTPS, 1 KiB | 105,679 | 47,838 | 36,625 | 100,784 |
+| Mixed API | 123,542 | 54,338 | 40,082 | 121,122 |
+| Upload, 1 MiB | 2,867 | 2,815 | 2,685 | 1,897 |
+| Download, 1 MiB | 2,300 | 2,284 | 2,283 | 1,160 |
+| Event streams | 315 | 315 | 315 | 314 |
+| Fresh TLS connections | 8,262 | 6,718 | 6,324 | 5,653 |
+| HTTP redirects | 390,760 | 139,569 | 142,700 | 365,952 |
+| TCP relay | 160,349 | 125,598 | N/A | 148,705 |
+| UDP echoes | 211,941 | FAIL | N/A | 193,821 |
 | Idle connections (count) | 10,000 | 10,000 | N/A | 10,000 |
 
 </details>
