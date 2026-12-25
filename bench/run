@@ -18,7 +18,7 @@ from pathlib import Path
 
 sys.dont_write_bytecode = True
 from proxies import CADDY, TRAEFIK
-from report import check_plan, load, matrix, passed, record, record_path, render
+from report import check_plan, load, passed, record, record_path, render
 
 ROOT = Path(__file__).resolve().parent
 CASES = {
@@ -288,16 +288,9 @@ def main():
         if not 1 <= args.seconds <= 300 or not 1 <= args.repeat <= 10:
             parser.error("Use 1 to 300 seconds and 1 to 10 trials")
         dest = args.report or run(args, baseline)
-        ok = render(dest)
+        ok = render(dest, display=True)
         if args.compare:
             ok = render(dest, args.compare)
-        plan, _, rows = load(dest)
-        if plan["schema"] == 2:
-            for line in matrix(plan, rows):
-                if line.startswith("## Trial"):
-                    break
-                if line.startswith(("## ", "|", "Idle rows")):
-                    print(line)
         print("Report", dest / ("comparison.md" if args.compare else "report.md"))
         if ok and args.record:
             print("Recorded", record(dest, ROOT / "records", args.record, args.compare))

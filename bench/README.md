@@ -1,8 +1,14 @@
 # Ingress benchmarks
 
-Measure a Go proxy and a pinned NGINX configuration against the same backend. The load generator checks responses as it runs. You can also rebuild the saved reports offline with Python alone.
+Compare GoForj Ingress, Traefik, Caddy, and NGINX side by side. Every new run prints the same four columns in the terminal and saves them in Markdown. The tables show verified throughput, errors, p99 latency, peak memory, and CPU time per verified operation.
 
-[Verify a checkout](#verify-a-checkout) · [Compare a change](#compare-a-change) · [Workloads](#choose-a-workload) · [Profiling](#profile-the-go-proxy) · [Saved results](#keep-or-replay-a-run)
+[Four-proxy report](observations/four-proxy/report.md) · [Verify a checkout](#verify-a-checkout) · [Compare a change](#compare-a-change) · [Workloads](#choose-a-workload) · [Profiling](#profile-the-go-proxy) · [Saved results](#keep-or-replay-a-run)
+
+For a short comparison of persistent HTTPS and mixed API requests, replace `docker@lab` with your [Linux Docker host](#set-up-the-lab). Run this from the repository root.
+
+```sh
+./bench/run --host docker@lab --pooled --cases tls api --seconds 5 --repeat 2
+```
 
 ## Verify a checkout
 
@@ -22,17 +28,21 @@ For the full CI checks before Docker, install Go 1.26 or later and a C compiler 
 
 ## Set up the lab
 
-Use a Git checkout, Go 1.26 or later, Python 3.10 or later, and OpenSSH with `scp`. The runner builds a Linux binary locally for the target architecture. It copies the binary, worker, and NGINX configuration to a temporary directory over SSH. For the deployable images it also copies the Docker build inputs. The remote host needs no repository checkout or Go installation.
+Use a Git checkout, Go 1.26 or later, Python 3.10 or later, and OpenSSH with `scp`. The runner builds a Linux binary locally for the target architecture. It copies the binary, worker, and proxy configurations to a temporary directory over SSH. For the deployable images it also copies the Docker build inputs. The remote host needs no repository checkout or Go installation.
 
 Use a quiet amd64 or arm64 Linux host with nine CPU cores and 12 GiB available for containers. The SSH user needs access to the local Docker daemon, readable cgroup v2 metrics, Python 3.10 or later, and OpenSSL with `-addext`. Docker needs access to the pinned images and build dependencies. Replace `docker@lab` with your SSH destination. Omit `--host` to run directly on a suitable Linux machine.
 
 ```mermaid
 flowchart LR
-    client["Load generator<br/>4 CPUs"] --> proxy["Go or NGINX<br/>2 CPUs"]
+    client["Load generator<br/>4 CPUs"] --> proxy["GoForj / Traefik / Caddy / NGINX<br/>One at a time, 2 CPUs"]
     proxy --> backend["Test backend<br/>3 CPUs"]
 ```
 
 The runner tests one proxy at a time on an internal Docker network. Each container has a 4 GiB memory limit. The runner creates a temporary certificate and publishes no host ports. On normal exit it removes the containers, network, and scratch files. Docker keeps cached images.
+
+Each proxy gets the same certificate, backend, client concurrency, and resource limits. The client verifies TLS 1.3 and uses HTTP/1.1 for HTTPS. The runner pins the Traefik and Caddy images in [proxies.py](proxies.py) and NGINX in the [Dockerfile](../Dockerfile). The report includes the image digests.
+
+The stock Caddy image has no raw TCP or UDP module. Those cells show `N/A`. HTTP redirects check the exact HTTPS destination. Traefik returns 301 for the test GET, while GoForj, Caddy, and NGINX return 308.
 
 ## Compare a change
 
@@ -48,7 +58,7 @@ A passing run writes `bench/records/my-lab/report.md`. Change the Go proxy, then
 ./bench/run --host docker@lab --compare bench/records/my-lab --record my-change
 ```
 
-Open `bench/records/my-change/comparison.md`. The first table compares Go and NGINX in the new run. The second compares each proxy with its own baseline. Check whether NGINX also changed before attributing a difference to Go.
+Open `bench/records/my-change/comparison.md`. The first five tables compare all four proxies. The trial medians show how each proxy changed against its own baseline. Look for changes in the other proxies before attributing a difference to GoForj.
 
 ## Choose a workload
 
@@ -65,9 +75,9 @@ The two deployable images share TCP and UDP code. The standalone HTTP handler re
 ./bench/run --host docker@lab --native --cases http tcp hold udp --seconds 5 --repeat 2
 ```
 
-The [pooled HTTPS results](records/pooled-native-clean/report.md) and [native transport results](records/native-transport/report.md) use the commands above. Each `plan.json` identifies the source commit and records whether the working tree had local changes. Choose a run with `"dirty": false` when you need to check out the exact source. Earlier experiments with local changes can still be replayed from their saved samples.
+The earlier two-proxy [pooled HTTPS results](records/pooled-native-clean/report.md) and [native transport results](records/native-transport/report.md) used the case selections above. New runs also test Traefik and Caddy. Each `plan.json` identifies the source commit and records whether the working tree had local changes. Choose a run with `"dirty": false` when you need to check out the exact source. Earlier experiments with local changes can still be replayed from their saved samples.
 
-Run `./bench/run --host docker@lab` for all default cases against the standalone proxy. The default run takes about nine minutes. Each proxy gets ten seconds per timed workload in each of two trials. The second trial reverses proxy order. Clients warm their connections before timing and wait for a complete reply before sending the next request.
+Run `./bench/run --host docker@lab` for all default cases against the standalone proxy. By default, each proxy gets ten seconds per timed workload in each of two trials. The second trial reverses proxy order. Clients warm their connections before timing and wait for a complete reply before sending the next request.
 
 | Case | Clients | What the driver verifies |
 |---|---:|---|
@@ -140,7 +150,17 @@ Set `run_dir` to the directory printed by a previous run. You can compare a comp
 
 Combine `--compare` and `--record` to keep the comparison with the new record. Only passing runs can become named records. Each name is unique. Commit the directory under `bench/records/` to share it. For comparisons, include the baseline directory too. The generated `baseline.txt` identifies that run by its UTC start time.
 
-Use `./bench/verify` to catch missing inputs or stale reports before committing. The timestamped results stay local. A comparison requires matching host metadata, image, workload fingerprint, case order, concurrency, duration and trial count.
+Use `./bench/verify` to catch missing inputs or stale reports before committing. The timestamped results stay local. Historical two-proxy reports still replay with their original columns. Record a fresh four-proxy baseline before comparing a new run. A comparison requires matching host metadata, image, workload fingerprint, case order, concurrency, duration and trial count.
+
+### Review a run with errors
+
+The [four-proxy report](observations/four-proxy/report.md) includes all trials, including failed UDP verification. The runner preserves measured rates in the detailed table but marks failed cells in the summary. You can replay the report with Python alone. Expect exit code 1 because the run contains errors.
+
+```sh
+./bench/run --report bench/observations/four-proxy
+```
+
+To share a complete run that failed verification, copy its `plan.json` and `samples.jsonl` into a new directory under `bench/observations/`. Run `./bench/run --report` with that directory to generate the report and CSV. Check in all four files. The offline tests replay these observations and reject them as comparison baselines.
 
 ## Find the source
 
@@ -149,6 +169,7 @@ Use `./bench/verify` to catch missing inputs or stale reports before committing.
 | [run](run) | Parses flags, builds the driver, packages the native image, and transfers files over SSH. |
 | [worker.py](worker.py) | Runs containers and collects Linux cgroup metrics. |
 | [driver.go](driver.go) and [fixture.go](fixture.go) | Generate load, serve known responses, and verify payloads. |
+| [proxies.py](proxies.py) | Pins Traefik and Caddy, defines their routes, and selects the supported workloads. |
 | [main.go](main.go) and [nginx.conf](nginx.conf) | Configure the standalone Go proxy and NGINX control. |
 | [profile.go.tmpl](profile.go.tmpl) | Adds CPU sampling and runtime counters to the temporary Go image. |
 | [report.py](report.py) and [test_report.py](test_report.py) | Validate samples, render reports, and check offline replay. |
@@ -156,7 +177,7 @@ Use `./bench/verify` to catch missing inputs or stale reports before committing.
 ## Interpret the numbers
 
 - Rates count successful operations per second. For 1 MiB transfers, the rate also gives payload MiB/s. For idle tests, use the verified connection count and wake-up latency. The raw rate includes the idle interval.
-- Latencies cover successful exchanges. Each trial uses nearest-rank percentiles with a 500 ms ceiling. The report takes the median across trials. Errors appear separately and fail the run.
+- Latencies cover successful exchanges. Each trial uses nearest-rank percentiles with a 500 ms ceiling. The report takes the median across trials. A failed trial marks its cell `FAIL` and makes the command exit nonzero. The error table totals errors across trials. The trial details retain the measured rates, including failed trials.
 - The CPU table shows user and kernel microseconds per verified operation. The runner reads the proxy container’s Linux cgroup counters after warmup and again when the client exits. Compare the same workload on the same host. Older recordings omit this table.
 - Peak memory is the highest proxy cgroup reading sampled every 200 ms. The CSV includes proxy CPU seconds, warm-up time and each trial's counts. Short spikes may fall between readings.
-- This is a closed-loop test on one host. The Go candidate and [NGINX configuration](nginx.conf) use one fixed backend. These results cover the forwarding paths only. They do not establish production capacity, HTTP/2 or HTTP/3 performance, certificate renewal behavior, or the cost of live route changes.
+- This is a closed-loop test on one host. All proxies use one fixed backend. These results cover the forwarding paths only. They do not establish production capacity, HTTP/2 or HTTP/3 performance, certificate renewal behavior, or the cost of live route changes.

@@ -108,69 +108,93 @@ def check_plan(plan, prev):
         raise ValueError("Use matching trials, workloads, duration and image")
 
 
-def matrix(plan, rows):
+def cell(items, field):
+    if not items:
+        return "N/A"
+    if field == "errors":
+        return f"{sum(r['errors'] for r in items):,}"
+    if not all(map(passed, items)):
+        return "FAIL"
+    if field == "rate":
+        key = "verified" if items[0]["mode"].startswith("hold") else "rate"
+        return f"{median(r[key] for r in items):,.0f}"
+    if field == "peak_bytes":
+        value = max(r[field] for r in items) / 1048576
+    elif field == "cpu_seconds":
+        value = median(r[field] * 1e6 / r["verified"] for r in items)
+    else:
+        value = median(r[field] for r in items) / 1000
+    return f"{value:,.2f}"
+
+
+def tables(plan, rows):
     groups = group(rows)
+    for title, field in (
+        ("Verified operations per second", "rate"),
+        ("Total errors", "errors"),
+        ("p99 latency in milliseconds", "p99_us"),
+        ("Peak memory in MiB", "peak_bytes"),
+        ("CPU microseconds per verified operation", "cpu_seconds"),
+    ):
+        table = [["Workload", *NAMES.values()]]
+        for mode in plan["cases"]:
+            table.append(
+                [mode, *(cell(groups.get((mode, engine)), field) for engine in NAMES)]
+            )
+        yield title, table
+
+
+def matrix(plan, rows):
     variant = "pooled" if plan["pooled"] else "standard"
     if not plan["native"]:
         variant = "standalone lab"
-    lines = [
-        f"GoForj build: **{variant}**. "
-        + (
+    notes = [f"GoForj build: **{variant}**."]
+    if "http" in plan["cases"]:
+        notes.append(
             "HTTP checks the HTTPS destination and permanent GET redirect (301 for Traefik, 308 for the others)."
             if plan["native"]
             else "HTTP verifies cleartext forwarding."
-        ),
-        "",
-    ]
-    if plan["native"]:
-        lines += [f"GoForj image: `{plan['native_image']}`", ""]
-    for key in list(NAMES)[1:]:
-        lines.append(f"- {NAMES[key]}: `{plan['controls'][key]}`")
-    lines += [
-        "",
-        "N/A means the stock Caddy image has no raw TCP or UDP listener. FAIL means a trial failed verification.",
-        "",
-    ]
-    for title, field, scale in (
-        ("Verified operations per second", "rate", 1),
-        ("Total errors", "errors", 1),
-        ("p99 latency in milliseconds", "p99_us", 1000),
-        ("Peak memory in MiB", "peak_bytes", 1048576),
-        ("CPU microseconds per verified operation", "cpu_seconds", 0.000001),
-    ):
-        lines += ["## " + title, ""]
-        if field == "rate" and any(m.startswith("hold") for m in plan["cases"]):
-            lines += ["Idle rows show verified connections after the wait.", ""]
+        )
+    if any(m.startswith("hold") for m in plan["cases"]):
+        notes.append("Idle rows show verified connections after the wait.")
+    if any("caddy" not in engines(mode) for mode in plan["cases"]):
+        notes.append("N/A marks raw TCP and UDP workloads unavailable in stock Caddy.")
+    if not all(map(passed, rows)):
+        notes.append(
+            "**FAIL** marks failed verification. See the trial medians for counts and observed rates."
+        )
+    lines = [" ".join(notes), ""]
+    for title, table in tables(plan, rows):
         lines += [
-            "| Workload | " + " | ".join(NAMES.values()) + " |",
+            "## " + title,
+            "",
+            "| " + " | ".join(table[0]) + " |",
             "|---|---:|---:|---:|---:|",
         ]
-        for mode in plan["cases"]:
-            cells = [mode]
-            for engine in NAMES:
-                items = groups.get((mode, engine))
-                if not items:
-                    cells.append("N/A")
-                elif field == "errors":
-                    cells.append(f"{sum(r['errors'] for r in items):,}")
-                elif not all(map(passed, items)):
-                    cells.append("FAIL")
-                elif field == "rate":
-                    key = "verified" if mode.startswith("hold") else "rate"
-                    cells.append(f"{median(r[key] for r in items):,.0f}")
-                else:
-                    aggregate = max if field == "peak_bytes" else median
-                    value = (
-                        aggregate(
-                            r[field] / (r["verified"] if field == "cpu_seconds" else 1)
-                            for r in items
-                        )
-                        / scale
-                    )
-                    cells.append(f"{value:,.2f}")
-            lines.append("| " + " | ".join(cells) + " |")
+        lines.extend("| " + " | ".join(row) + " |" for row in table[1:])
         lines.append("")
-    return lines + ["## Trial medians", ""]
+    lines += ["## Proxy images", ""]
+    if plan["native"]:
+        lines.append(f"- GoForj: `{plan['native_image']}`")
+    for key, image in plan["controls"].items():
+        lines.append(f"- {NAMES[key]}: `{image}`")
+    return lines + ["", "## Trial medians", ""]
+
+
+def print_tables(plan, rows):
+    if any(m.startswith("hold") for m in plan["cases"]):
+        print("Idle rows show verified connections after the wait.")
+    for title, table in tables(plan, rows):
+        print("\n" + title)
+        widths = [max(map(len, col)) for col in zip(*table, strict=True)]
+        for row in table:
+            print(
+                "  ".join(
+                    value.rjust(width) if i else value.ljust(width)
+                    for i, (value, width) in enumerate(zip(row, widths, strict=True))
+                )
+            )
+    print()
 
 
 def summary(rows):
@@ -287,7 +311,7 @@ def profiles(rows, baseline=None):
     return lines
 
 
-def render(folder, baseline=None):
+def render(folder, baseline=None, *, display=False):
     plan, host, rows = load(folder)
     prior = {}
     if baseline:
@@ -314,6 +338,8 @@ def render(folder, baseline=None):
     ]
     if plan["schema"] == 2:
         lines += matrix(plan, rows)
+        if display:
+            print_tables(plan, rows)
     elif plan.get("native"):
         lines += [
             f"Native Go image ({'pooled' if plan.get('pooled') else 'standard'}) `{plan['native_image']}` against the pinned NGINX lab configuration. HTTP measures verified redirects to HTTPS.",

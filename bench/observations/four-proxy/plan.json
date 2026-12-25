@@ -1,0 +1,35 @@
+{
+  "native": true,
+  "pooled": true,
+  "profile": false,
+  "schema": 2,
+  "controls": {
+    "traefik": "traefik:v3.8.3@sha256:1b619d8d1a5b81c0669c88bb131d09e8fbf578f5105e6d4bc516121ef7db0a09",
+    "caddy": "caddy:2.11.9-alpine@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0",
+    "nginx": "nginx:1.30.9-alpine@sha256:83cc137be6094da4a311e2882a048eb15d463ff06250f4c05dd611d27468bdce"
+  },
+  "workload": "5bbc909c48fa3d2296b8cc172598345c3355dc41fd013085b19643faf8f04cd6",
+  "started": "20261225T024709.497765Z",
+  "image": "nginx:1.30.9-alpine@sha256:83cc137be6094da4a311e2882a048eb15d463ff06250f4c05dd611d27468bdce",
+  "cases": {
+    "tls": 512,
+    "api": 128,
+    "upload": 16,
+    "download": 16,
+    "events": 32,
+    "churn": 16,
+    "http": 64,
+    "tcp": 1000,
+    "hold": 10000,
+    "udp": 256
+  },
+  "seconds": 3,
+  "repeat": 2,
+  "commit": "3422a0f47bfa373d2e7ac0c716872bb18c899dd6",
+  "dirty": false,
+  "arch": "amd64",
+  "go": "go version go1.27.0 darwin/arm64",
+  "build": "CGO_ENABLED=0 go build -trimpath",
+  "binary_sha256": "66cb17c31d884e69c85dbc5c567460acebd573b967adb0bf2b76add7b86ecdb7",
+  "native_image": "sha256:f2d2679e2da0df609467c49bbc61f497be9482d461a7c86a46d53be3cdbab425"
+}

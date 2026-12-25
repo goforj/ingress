@@ -171,7 +171,13 @@ Each registration replaces the project's previous managed set. An empty object r
 
 ## Benchmarks
 
-The [benchmark guide](bench/README.md) covers offline replay, load tests on a Linux Docker host, and CPU profiling. Each recorded run includes the workload settings, raw samples, CSV, and Markdown report.
+See [GoForj Ingress, Traefik, Caddy, and NGINX side by side](bench/observations/four-proxy/report.md) or run your own comparison. Use a [Linux Docker host](bench/README.md#set-up-the-lab) and replace `docker@lab` with your SSH destination.
+
+```sh
+./bench/run --host docker@lab --pooled --cases tls api --seconds 5 --repeat 2
+```
+
+The terminal and Markdown report compare throughput, errors, p99 latency, peak memory, and CPU time. The linked run includes failed UDP checks for Traefik. Stock Caddy has no raw TCP or UDP module, so those cells show `N/A`. The [benchmark guide](bench/README.md) covers saved samples, offline replay, and CPU profiling.
 
 | Question | Recorded evidence |
 |---|---|

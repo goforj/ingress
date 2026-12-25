@@ -1,6 +1,7 @@
 """Exercise replay and comparison with no Docker dependency."""
 
 import json
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -89,6 +90,14 @@ class Reports(unittest.TestCase):
         self.assertIn("| events | 20 | 20 | 20 | 20 |", text)
         self.assertIn("| udp | 20 | 20 | N/A | 20 |", text)
         self.assertIn("| udp | 25.00 | 25.00 | N/A | 25.00 |", text)
+        runner = Path(__file__).with_name("run").resolve()
+        result = subprocess.run(
+            [runner, "--report", folder], check=True, text=True, capture_output=True
+        )
+        self.assertEqual(result.stdout.count("Traefik"), 5)
+        self.assertIn("N/A", result.stdout)
+        self.assertIn("Total errors", result.stdout)
+        self.assertIn("CPU microseconds", result.stdout)
         save(rows[:-1])
         with self.assertRaisesRegex(ValueError, "Incomplete"):
             report.load(folder)
@@ -98,6 +107,12 @@ class Reports(unittest.TestCase):
         self.assertIn(
             "| events | 20 | FAIL | 20 | 20 |", (folder / "report.md").read_text()
         )
+        failure = subprocess.run(
+            [runner, "--report", folder], check=False, text=True, capture_output=True
+        )
+        self.assertEqual(failure.returncode, 1)
+        self.assertIn("FAIL", failure.stdout)
+        self.assertIn("| events | 0 | 1 | 0 | 0 |", (folder / "report.md").read_text())
         with self.assertRaisesRegex(ValueError, "pinned proxies"):
             report.check_plan(
                 plan, dict(plan, controls={**plan["controls"], "caddy": "other"})
@@ -261,6 +276,25 @@ class Reports(unittest.TestCase):
         self.assertFalse((self.root / "failed").exists())
         with self.assertRaises(ValueError):
             report.render(source, bad)
+
+    def test_observations(self):
+        # Preserve failed trials as evidence without admitting them as baselines.
+        root = Path(__file__).resolve().parent / "observations"
+        for path in root.glob("*/"):
+            with self.subTest(observation=path.name):
+                dest = self.root / path.name
+                dest.mkdir()
+                for name in ("plan.json", "samples.jsonl"):
+                    shutil.copyfile(path / name, dest / name)
+                self.assertFalse(report.render(dest))
+                for name in ("report.md", "results.csv"):
+                    self.assertEqual(
+                        (dest / name).read_bytes(), (path / name).read_bytes()
+                    )
+                with self.assertRaisesRegex(
+                    ValueError, "Baseline contains failed samples"
+                ):
+                    report.render(dest, path)
 
     def test_checked_in_records(self):
         records = Path(__file__).resolve().parent / "records"
