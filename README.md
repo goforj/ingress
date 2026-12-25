@@ -86,6 +86,32 @@ The proxy expects direct client connections. It replaces inbound forwarding head
 
 ## Try native Go
 
+### Deploy with the GoForj CLI preview
+
+From a GoForj project using the [Compose deployment preview](https://github.com/goforj/goforj/pull/453), point your domain at a fresh Docker host and run one command.
+
+```sh
+forj deploy \
+  --host deploy@shop.example.com \
+  --domain shop.example.com \
+  --ingress native
+```
+
+The CLI verifies the pinned source and builds the standard Go proxy on the host. Run `forj deploy` for later releases. Other projects can share the proxy with `--domain`. The preview leaves existing NGINX and Caddy installations in place.
+
+If your app also listens on port 7000, forward TCP and UDP from port 9000 through a separate project proxy.
+
+```sh
+forj deploy \
+  --publish 9000:7000/tcp \
+  --publish 9000:7000/udp
+forj deploy:status
+```
+
+These ports bind to **all IPv4 interfaces** by default. Your app handles encryption and authentication. Run `forj deploy --publish none` to close them and keep HTTPS. See [how to route traffic to a named app](https://github.com/goforj/goforj/blob/2f3b4fbb65353973e88038fa3e1a5315624d666d/docs/context/compose-deployment.md#publish-tcp-and-udp-ports).
+
+### Test the pooled preview privately
+
 To try the pooled Go build on a Linux Docker host, clone the preview branch and run the private HTTPS test. It starts two routes, checks certificate issuance, restarts the proxy and verifies that the remaining route still works. It publishes no host ports.
 
 ```sh
