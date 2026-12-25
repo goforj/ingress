@@ -1,0 +1,119 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="1200" height="310" viewBox="0 0 1200 310" role="img" aria-labelledby="title desc">
+  <title id="title">GoForj Ingress</title>
+  <desc id="desc">One reverse proxy for your Docker apps. An arrow enters a hexagonal gateway and fans out to three app networks.</desc>
+  <defs>
+    <linearGradient id="sky" x2="1" y2=".35">
+      <stop stop-color="#121014"/>
+      <stop offset="1" stop-color="#241a26"/>
+    </linearGradient>
+    <radialGradient id="halo">
+      <stop stop-color="#fe633d" stop-opacity=".4"/>
+      <stop offset=".45" stop-color="#cc392c" stop-opacity=".17"/>
+      <stop offset="1" stop-color="#351826" stop-opacity="0"/>
+    </radialGradient>
+    <pattern id="grid" width="48" height="28" patternUnits="userSpaceOnUse">
+      <path d="M0 0 48 28M48 0 0 28" fill="none" stroke="#b3a1be" stroke-width=".85" opacity=".14"/>
+      <circle cx="24" cy="14" r="1.45" fill="#b8a6bd" opacity=".29"/>
+    </pattern>
+    <linearGradient id="fade">
+      <stop stop-color="#131116"/>
+      <stop offset=".38" stop-color="#131116"/>
+      <stop offset=".63" stop-color="#131116" stop-opacity="0"/>
+    </linearGradient>
+    <linearGradient id="flow" gradientUnits="userSpaceOnUse" x1="542" x2="781">
+      <stop stop-color="#ff764c" stop-opacity="0"/>
+      <stop offset=".42" stop-color="#ff6742"/>
+      <stop offset="1" stop-color="#fff0b0"/>
+    </linearGradient>
+    <linearGradient id="front" x2=".25" y2="1">
+      <stop stop-color="#ffa267"/>
+      <stop offset=".52" stop-color="#ff633d"/>
+      <stop offset="1" stop-color="#f53e23"/>
+    </linearGradient>
+    <linearGradient id="wall" x2=".1" y2="1">
+      <stop stop-color="#cb382a"/>
+      <stop offset="1" stop-color="#862138"/>
+    </linearGradient>
+    <linearGradient id="tip" x2="1" y2=".52">
+      <stop stop-color="#ff962d"/>
+      <stop offset=".64" stop-color="#ffd26a"/>
+      <stop offset="1" stop-color="#fff2bd"/>
+    </linearGradient>
+    <clipPath id="crop">
+      <rect width="1200" height="310" rx="20"/>
+    </clipPath>
+    <g id="app">
+      <path d="M-33-3 0-22 33-3V8L0 27-33 8Z" fill="#382d3c" stroke="#795363" stroke-width="1.5"/>
+      <path d="M-33-3 0-22 33-3 0 16Z" fill="#ff7f43"/>
+      <path d="M-31-10 0-28 31-10V1L0 19-31 1Z" fill="#654953" stroke="#231d28" stroke-width="1.4"/>
+      <path d="M0 8 31-10V1L0 19Z" fill="#3d3441"/>
+      <path d="M-31-10 0-28 31-10 0 8Z" fill="#efe4d7" stroke="#fff4e7" stroke-width="1.4"/>
+      <path d="M-19-10 0-21 19-10 0 1Z" fill="#514555"/>
+      <path d="M-14-10 0-18 14-10 0-2Z" fill="currentColor"/>
+      <path d="m-25-.5 5 3m3 1.5 5 3" stroke="#ffbf72" stroke-width="2.4"/>
+      <path d="M0 22 31 4" stroke="#f16b3d" stroke-width="1.2"/>
+    </g>
+    <g id="ingress">
+      <path d="M-96-55 0-110 24-124 120-69V41L24 96 0 110-96 55V22L-72 8-63 13V36L0 72 64 36V-36L0-72-40-49V-36L-64-22-96-22Z" fill="#ac312e"/>
+      <path d="M0-110 24-124 120-69 96-55Z" fill="#ffb870"/>
+      <path d="M96-55 120-69V41L96 55Z" fill="url(#wall)"/>
+      <path d="M-96 22-72 8H-40L-64 22Z" fill="#ffb261"/>
+      <path d="M-64 22-40 8V22L-64 36Z" fill="#9c3035"/>
+      <path d="M-64 36-40 22 24 58 0 72Z" fill="#ffac60"/>
+      <path d="M0 72 24 58 88 22 64 36Z" fill="#ab2731"/>
+      <path d="M-64-36 0-72 24-86-40-50V-36L-64-22Z" fill="#c5392a"/>
+      <path d="M0-72 24-86 88-50 64-36Z" fill="#a6262b"/>
+      <path d="M-96-22V-55L0-110 96-55V55L0 110-96 55V22H-64V36L0 72 64 36V-36L0-72-64-36V-22Z" fill="url(#front)"/>
+      <path d="M-96-55 0-110 96-55M-96 22H-64M-64 36 0 72 64 36" fill="none" stroke="#ffda91" stroke-width="1.8"/>
+      <path d="M-100-10H-4V-34L53 0-4 34V10H-100Z" fill="url(#tip)"/>
+    </g>
+  </defs>
+  <g clip-path="url(#crop)">
+    <rect width="1200" height="310" fill="url(#sky)"/>
+    <rect width="1200" height="310" fill="url(#grid)"/>
+    <rect width="1200" height="310" fill="url(#fade)"/>
+    <ellipse cx="851" cy="156" rx="365" ry="294" fill="url(#halo)"/>
+    <g fill="none" stroke="#ac7995" stroke-opacity=".32" stroke-width="1.5">
+      <path d="M465 84H610L746 5H986L1130 89H1220M528 246H668L812 330M556 230H640L716 186H750M912 287H1018L1206 179M882 266H976L1120 349M777 74H720L623 18H526"/>
+      <path d="M1016 176H1199M920 54H980L1110-21M668 103H710L846 24H915M560 132H720L805 83M642 260H725L809 310M1124 40H1220M1116 282H1220"/>
+    </g>
+    <g fill="#bb8399" opacity=".75">
+      <circle cx="668" cy="103" r="3"/><circle cx="642" cy="260" r="3"/>
+      <circle cx="777" cy="74" r="3"/><circle cx="882" cy="266" r="3"/>
+      <circle cx="1124" cy="40" r="3"/><circle cx="1116" cy="282" r="3"/>
+    </g>
+    <path d="M940 161H979Q987 161 993 155L1075 73Q1081 67 1089 67H1135M973 161H1135M982 161Q987 161 993 167L1075 249Q1081 255 1089 255H1135" fill="none" stroke="#92362d" stroke-width="9"/>
+    <path d="M940 161H979Q987 161 993 155L1075 73Q1081 67 1089 67H1135M973 161H1135M982 161Q987 161 993 167L1075 249Q1081 255 1089 255H1135" fill="none" stroke="#ff9e57" stroke-width="3"/>
+    <path d="M1018 130 1032 116M1051 161H1069M1056 230 1069 243" stroke="#ffe5ac" stroke-width="5" stroke-linecap="round"/>
+    <use xlink:href="#app" x="1128" y="67" color="#9bd7c4"/>
+    <use xlink:href="#app" x="1128" y="161" color="#ffac51"/>
+    <use xlink:href="#app" x="1128" y="255" color="#c3b4ea"/>
+    <path d="M549 161H755" fill="none" stroke="url(#flow)" stroke-width="3"/>
+    <path d="M550 161H755" fill="none" stroke="url(#flow)" stroke-width="18" opacity=".12"/>
+    <path d="M661 161H694" stroke="#ffe4b1" stroke-width="6" stroke-linecap="round"/>
+    <use xlink:href="#ingress" x="854" y="161"/>
+  </g>
+  <g transform="translate(69 42)" fill="#ff7048">
+    <path d="M0 0H8L19 14 8 28H0L11 14Z" fill="#ffb34e"/>
+    <path d="M12 0H20L31 14 20 28H12L23 14Z"/>
+    <g transform="translate(45 0)" fill-rule="evenodd">
+      <path d="M26 9H20C19 6 17 5 13 5C8 5 6 8 6 14S8 23 13 23Q20 23 20 17H13V12H26V28H21V25Q18 29 12 29C5 29 0 23 0 14S5 0 13 0Q24 0 26 9Z"/>
+      <path id="o" d="M29 18C29 12 33 7 40 7C47 7 51 12 51 18S47 29 40 29C33 29 29 24 29 18ZM35 18Q35 24 40 24T45 18Q45 12 40 12T35 18Z"/>
+      <path d="M55 1H74V6H61V13H73V18H61V28H55Z"/>
+      <use xlink:href="#o" x="46"/>
+      <path d="M100 8H105V11Q107 8 112 8H114V13H111Q106 13 106 19V28H100Z"/>
+      <path d="M117 8H123V29Q123 36 116 36H112V31H115Q117 31 117 29Z"/>
+      <circle cx="120" cy="2.5" r="3.4"/>
+    </g>
+  </g>
+  <g transform="translate(69 101) scale(1.12)" fill="#fffaf5" fill-rule="evenodd">
+    <path d="M0 0H18V84H0Z"/>
+    <path d="M33 22H49V30Q56 20 70 20C86 20 94 30 94 47V84H77V50Q77 35 64 35Q50 35 50 52V84H33Z"/>
+    <path d="M153 22H169V80Q169 109 137 109Q114 109 106 94L120 87Q125 96 137 96Q152 96 152 80V75Q145 83 133 83C116 83 104 70 104 51S116 20 133 20Q146 20 153 29ZM121 51C121 62 127 69 137 69S153 62 153 51 147 34 137 34 121 41 121 51Z"/>
+    <path d="M183 22H199V33Q204 21 219 21H225V37H217Q200 37 200 57V84H183Z"/>
+    <path d="M292 57H246Q248 72 262 72Q273 72 278 64L291 71Q283 86 262 86C242 86 229 73 229 53S242 20 261 20Q293 20 292 57ZM246 46H275Q273 33 261 33Q249 33 246 46Z"/>
+    <path id="s" d="M299 66 314 63Q317 73 329 73Q340 73 340 67Q340 62 332 61L319 58Q301 54 301 40C301 28 312 20 328 20Q351 20 355 38L340 42Q337 33 328 33Q317 33 317 39Q317 43 325 45L338 48Q356 51 356 66C356 78 345 86 329 86Q304 86 299 66Z"/>
+    <use xlink:href="#s" x="64"/>
+  </g>
+  <text x="68" y="265" fill="#d3c9dc" font-family="Inter,'Segoe UI',Arial,sans-serif" font-size="26" letter-spacing="-.4">One reverse proxy for your Docker apps.</text>
+</svg>

@@ -1,0 +1,32 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="-118 -135 256 256" role="img" aria-label="GoForj Ingress">
+  <defs>
+    <linearGradient id="front" x2=".25" y2="1">
+      <stop stop-color="#ffa267"/>
+      <stop offset=".52" stop-color="#ff633d"/>
+      <stop offset="1" stop-color="#f53e23"/>
+    </linearGradient>
+    <linearGradient id="wall" x2=".1" y2="1">
+      <stop stop-color="#cb382a"/>
+      <stop offset="1" stop-color="#862138"/>
+    </linearGradient>
+    <linearGradient id="tip" x2="1" y2=".52">
+      <stop stop-color="#ff962d"/>
+      <stop offset=".64" stop-color="#ffd26a"/>
+      <stop offset="1" stop-color="#fff2bd"/>
+    </linearGradient>
+  </defs>
+    <g id="ingress">
+      <path d="M-96-55 0-110 24-124 120-69V41L24 96 0 110-96 55V22L-72 8-63 13V36L0 72 64 36V-36L0-72-40-49V-36L-64-22-96-22Z" fill="#ac312e"/>
+      <path d="M0-110 24-124 120-69 96-55Z" fill="#ffb870"/>
+      <path d="M96-55 120-69V41L96 55Z" fill="url(#wall)"/>
+      <path d="M-96 22-72 8H-40L-64 22Z" fill="#ffb261"/>
+      <path d="M-64 22-40 8V22L-64 36Z" fill="#9c3035"/>
+      <path d="M-64 36-40 22 24 58 0 72Z" fill="#ffac60"/>
+      <path d="M0 72 24 58 88 22 64 36Z" fill="#ab2731"/>
+      <path d="M-64-36 0-72 24-86-40-50V-36L-64-22Z" fill="#c5392a"/>
+      <path d="M0-72 24-86 88-50 64-36Z" fill="#a6262b"/>
+      <path d="M-96-22V-55L0-110 96-55V55L0 110-96 55V22H-64V36L0 72 64 36V-36L0-72-64-36V-22Z" fill="url(#front)"/>
+      <path d="M-96-55 0-110 96-55M-96 22H-64M-64 36 0 72 64 36" fill="none" stroke="#ffda91" stroke-width="1.8"/>
+      <path d="M-100-10H-4V-34L53 0-4 34V10H-100Z" fill="url(#tip)"/>
+    </g>
+</svg>
