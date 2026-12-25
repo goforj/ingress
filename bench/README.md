@@ -1,51 +1,73 @@
-# Compare Go and NGINX ingress
+# Ingress benchmarks
 
-Compare the current Go candidate with NGINX on a Linux Docker host. Replace `docker@lab` with your SSH destination. Run all examples from the repository root. Use the same machine for both runs.
+Measure a Go proxy and a pinned NGINX configuration against the same backend. The load generator checks responses as it runs. You can also rebuild the saved reports offline with Python alone.
+
+[Verify a checkout](#verify-a-checkout) · [Compare a change](#compare-a-change) · [Workloads](#choose-a-workload) · [Profiling](#profile-the-go-proxy) · [Saved results](#keep-or-replay-a-run)
+
+## Verify a checkout
+
+Run all examples from the repository root. With Python 3.10 or later, you can check every named record without Docker, SSH, Go, or a network connection.
 
 ```sh
-./bench/run --host docker@lab --record my-lab
-# Make a change to the Go proxy, then repeat the same workloads.
-./bench/run --host docker@lab --compare bench/records/my-lab
+python3 -B -m unittest discover -s bench
 ```
 
-Each run writes a new UTC timestamped directory under `bench/results/`. Open `comparison.md` to see how each proxy changed against its own baseline. The first table also compares the two proxies in the new run. Check the NGINX numbers for signs of a busy host before attributing a change to Go.
+The tests rebuild reports, CSV files, and comparisons in temporary directories. A passing run ends with `OK` and leaves the checkout untouched.
+
+For the full CI checks before Docker, install Go 1.26 or later and a C compiler for the race detector. Run the following command to include all three Go modules and the pooled TLS integration.
+
+```sh
+./bench/verify
+```
 
 ## Set up the lab
 
-Use a Git checkout, Go 1.26 or later, Python 3.10 or later, and OpenSSH with `scp`. The runner builds the test binary locally. The separate Go module in this directory keeps benchmark dependencies out of the ingress image.
+Use a Git checkout, Go 1.26 or later, Python 3.10 or later, and OpenSSH with `scp`. The runner builds a Linux binary locally for the target architecture. It copies the binary, worker, and NGINX configuration to a temporary directory over SSH. For the deployable images it also copies the Docker build inputs. The remote host needs no repository checkout or Go installation.
 
-The target needs Linux on amd64 or arm64, a local Docker daemon with cgroup v2, readable cgroup metrics, Python 3.10 or later, and OpenSSL with `-addext`. Use a quiet machine with room for nine CPU cores and 12 GiB of container memory. Omit `--host` to run directly on that machine.
+Use a quiet amd64 or arm64 Linux host with nine CPU cores and 12 GiB available for containers. The SSH user needs access to the local Docker daemon, readable cgroup v2 metrics, Python 3.10 or later, and OpenSSL with `-addext`. Docker needs access to the pinned images and build dependencies. Replace `docker@lab` with your SSH destination. Omit `--host` to run directly on a suitable Linux machine.
 
-The runner pulls the NGINX image pinned in the root Dockerfile. It creates an internal Docker network, a temporary certificate and three containers. The client, proxy and backend have CPU quotas of four, two and three cores respectively. Each has a 4 GiB memory limit. The runner publishes no ports and removes the containers, network and scratch files on normal exit. Docker keeps the image in its cache.
+```mermaid
+flowchart LR
+    client["Load generator<br/>4 CPUs"] --> proxy["Go or NGINX<br/>2 CPUs"]
+    proxy --> backend["Test backend<br/>3 CPUs"]
+```
+
+The runner tests one proxy at a time on an internal Docker network. Each container has a 4 GiB memory limit. The runner creates a temporary certificate and publishes no host ports. On normal exit it removes the containers, network, and scratch files. Docker keeps cached images.
+
+## Compare a change
+
+Start from a clean checkout. This example measures the pooled Go image with persistent HTTPS requests and mixed API calls. Pick a new record name for each baseline.
+
+```sh
+./bench/run --host docker@lab --pooled --cases tls api --seconds 5 --repeat 2 --record my-lab
+```
+
+A passing run writes `bench/records/my-lab/report.md`. Change the Go proxy, then rerun on the same machine. The runner inherits the image variant, cases, duration, and trial count from the baseline.
+
+```sh
+./bench/run --host docker@lab --compare bench/records/my-lab --record my-change
+```
+
+Open `bench/records/my-change/comparison.md`. The first table compares Go and NGINX in the new run. The second compares each proxy with its own baseline. Check whether NGINX also changed before attributing a difference to Go.
 
 ## Choose a workload
 
-Use `--native` to test the deployable Go image. Its HTTPS handler uses Go's standard library. Both native and lab builds share the TCP and UDP relay.
+| Option for a new run | Go proxy under test | Use it for |
+|---|---|---|
+| `--pooled` | Deployable Go image with pooled HTTP/1.1 | TLS, live route lookup, and pooled forwarding |
+| `--native` | Deployable Go image with the standard HTTP library | Standard HTTP forwarding, TCP, and UDP |
+| Neither option | Standalone lab proxy with a fixed backend | Isolating forwarding costs without certificate management or live routes |
 
-```sh
-./bench/run --host docker@lab --native --cases tcp hold udp --seconds 5 --repeat 2
-```
-
-Use `--pooled` to test the deployable Go image with pooled HTTP/1.1 forwarding. It includes TLS certificate selection and live route lookup. Run the same command with `--native` in place of `--pooled` to measure the standard Go server.
+The two deployable images share TCP and UDP code. The standalone HTTP handler rejects protocol upgrades. To run the same cases as the recorded tests on a different machine, supply the settings explicitly.
 
 ```sh
 ./bench/run --host docker@lab --pooled --cases tls api upload download events churn --seconds 5 --repeat 2
+./bench/run --host docker@lab --native --cases http tcp hold udp --seconds 5 --repeat 2
 ```
 
-To repeat the [recorded pooled run](records/pooled-native-amd64/report.md) with its original workload settings, run the following from the repository root on the same lab setup.
+The [pooled HTTPS results](records/pooled-native-clean/report.md) and [native transport results](records/native-transport/report.md) use the commands above. Each `plan.json` identifies the source commit and records whether the working tree had local changes. Choose a run with `"dirty": false` when you need to check out the exact source. Earlier experiments with local changes can still be replayed from their saved samples.
 
-```sh
-./bench/run --host docker@lab --compare bench/records/pooled-native-amd64
-```
-
-Omit both image flags on a new run to measure the pooled HTTP/1.1 handler against a fixed backend. This handler rejects protocol upgrades and does not exercise live route changes or certificate management. Start with a short check before running the full suite.
-
-```sh
-./bench/run --host docker@lab --cases tls api --seconds 5 --repeat 1
-./bench/run --host docker@lab
-```
-
-The default run takes about nine minutes. Each proxy gets ten seconds per timed workload in each of two trials. The second trial reverses proxy order. Clients warm their connections before timing and wait for a complete reply before sending the next request.
+Run `./bench/run --host docker@lab` for all default cases against the standalone proxy. The default run takes about nine minutes. Each proxy gets ten seconds per timed workload in each of two trials. The second trial reverses proxy order. Clients warm their connections before timing and wait for a complete reply before sending the next request.
 
 | Case | Clients | What the driver verifies |
 |---|---:|---|
@@ -68,13 +90,13 @@ For a separate capacity check, use a host with space for at least 110,000 more c
 
 ## Profile the Go proxy
 
-Use `--profile` to measure the native Go proxy after warmup. The runner builds a temporary image with a private Unix socket for the load driver. The regular image has no profiling endpoint.
+Use `--profile` to measure the standard Go image after warmup. Combine `--pooled --profile` to profile the pooled image. The runner builds a temporary image with a private Unix socket for the load driver. The regular image has no profiling endpoint.
 
 ```sh
 ./bench/run --host docker@lab --profile --cases tcp udp tls --seconds 4 --repeat 2
 ```
 
-Open `report.md` in the printed results directory. The Go proxy table divides allocations and allocated bytes by verified exchanges. The counters include the profiler and exclude the client and backend. Linux read and write counters omit some socket calls.
+See the [recorded allocation comparison](records/pooled-profile-after/comparison.md) for an example. Open `report.md` in the printed results directory. The Go proxy table divides allocations and allocated bytes by verified exchanges. The counters include the profiler and exclude the client and backend. Linux read and write counters omit some socket calls.
 
 Set `run_dir` to the printed directory and inspect the first TCP trial with Go's profiler.
 
@@ -82,7 +104,7 @@ Set `run_dir` to the printed directory and inspect the first TCP trial with Go's
 go tool pprof -top "$run_dir/tcp-1.cpu.pprof"
 ```
 
-CPU profiles stay in the results directory when you save a named record. Run again with `--native` in place of `--profile` to compare throughput without sampling overhead.
+CPU profiles stay in the results directory when you save a named record. For a throughput comparison, repeat the same image choice without `--profile`. Use `--native` explicitly for the standard image.
 
 ### Check buffer reuse
 
@@ -96,26 +118,40 @@ Run the allocation checks and benchmarks from the repository root.
 
 ```sh
 go test -run 'Allocations|StreamSizing|BurstBuffers' -bench 'Benchmark(Receive|CopyBuffer)$' -benchmem ./...
+go -C pooled test -run '^$' -bench '^BenchmarkPeerHeaders$' -benchmem .
 ```
 
-Look for zero allocations per operation after warmup. The benchmarks isolate a pipe read and an HTTP copy buffer cycle. The proxy counters also include connection management and pool misses.
+Look for zero allocations per operation after warmup. The benchmarks isolate a pipe read, an HTTP copy buffer cycle, and client address formatting. The proxy counters also include connection management and pool misses.
 
 ## Keep or replay a run
 
-The runner saves the commit, local change flag, compiler, binary hash, workload hash, image digest and settings in `plan.json`. It appends host metadata and completed trials to `samples.jsonl` as the run progresses. Keep both files. You can rebuild the CSV and Markdown offline with Python alone.
+The runner prints a new directory under `bench/results/` for every load test. Git ignores these directories. The runner saves the commit, local change flag, compiler, binary hash, workload hash, image digest and settings in `plan.json`. It appends host metadata and completed trials to `samples.jsonl` as the run progresses. Keep both files. You can rebuild the CSV and Markdown offline with Python alone.
 
 ```sh
 ./bench/run --report bench/records/linux-amd64
 ```
 
-See the [historical streaming comparison](records/linux-amd64-stream/comparison.md) for an example. Use the path printed by a previous run to compare it offline or promote it to a named baseline.
+Set `run_dir` to the directory printed by a previous run. You can compare a compatible run offline or save it as a named record.
 
 ```sh
 ./bench/run --report "$run_dir" --compare bench/records/my-lab
 ./bench/run --report "$run_dir" --record candidate-1
 ```
 
-Combine `--compare` and `--record` to keep the comparison with the new record. Only passing runs can become named records. Each name is unique. Commit the directory under `bench/records/` to share it. The timestamped results stay local. A comparison requires matching host metadata, image, workload fingerprint, case order, concurrency, duration and trial count.
+Combine `--compare` and `--record` to keep the comparison with the new record. Only passing runs can become named records. Each name is unique. Commit the directory under `bench/records/` to share it. For comparisons, include the baseline directory too. The generated `baseline.txt` identifies that run by its UTC start time.
+
+Use `./bench/verify` to catch missing inputs or stale reports before committing. The timestamped results stay local. A comparison requires matching host metadata, image, workload fingerprint, case order, concurrency, duration and trial count.
+
+## Find the source
+
+| File | Responsibility |
+|---|---|
+| [run](run) | Parses flags, builds the driver, packages the native image, and transfers files over SSH. |
+| [worker.py](worker.py) | Runs containers and collects Linux cgroup metrics. |
+| [driver.go](driver.go) and [fixture.go](fixture.go) | Generate load, serve known responses, and verify payloads. |
+| [main.go](main.go) and [nginx.conf](nginx.conf) | Configure the standalone Go proxy and NGINX control. |
+| [profile.go.tmpl](profile.go.tmpl) | Adds CPU sampling and runtime counters to the temporary Go image. |
+| [report.py](report.py) and [test_report.py](test_report.py) | Validate samples, render reports, and check offline replay. |
 
 ## Interpret the numbers
 
