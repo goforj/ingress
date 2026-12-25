@@ -15,6 +15,12 @@ def row(label, cells):
     return "| " + " | ".join([label, *cells]) + " |"
 
 
+def recorded_rates(record, mode, label):
+    _, _, samples = report.load(ROOT / "records" / record)
+    groups = report.group(samples)
+    return row(label, [report.cell(groups[mode, key], "rate") for key in NAMES])
+
+
 def snapshot():
     plan, _, samples = report.load(ROOT / "observations/four-proxy")
     groups = report.group(samples)
@@ -61,19 +67,37 @@ def snapshot():
         )
     lines += [
         "",
+        "[Original report and image digests](bench/observations/four-proxy/report.md) · [Raw samples](bench/observations/four-proxy/samples.jsonl) · [Download CSV](bench/observations/four-proxy/results.csv)",
+        "",
         "### HTTP redirects with the pooled listener",
         "",
-        "In a separate [before and after comparison](bench/records/redirect-pooled/comparison.md), 64 clients requested `GET /` over persistent connections. Each proxy ran twice for five seconds per trial. The client checked the redirect status and HTTPS destination. Requests with query strings or escaped paths still use the standard redirect handler.",
+        "In a separate [before and after comparison](bench/records/redirect-pooled/comparison.md), 64 clients requested `GET /` over persistent connections. Each proxy ran twice for five seconds per trial. We repeated the test with [20-second trials](bench/records/redirect-sustained/report.md) on the updated build. The client checked the redirect status and HTTPS destination. Requests with query strings or escaped paths still use the standard redirect handler.",
         "",
         row("Redirects per second", NAMES.values()),
         divider,
     ]
-    for label, record in (("Before", "redirect-before"), ("After", "redirect-pooled")):
-        _, _, redirects = report.load(ROOT / "records" / record)
-        results = report.group(redirects)
-        lines.append(
-            row(label, [report.cell(results["http", key], "rate") for key in NAMES])
-        )
+    for label, record in (
+        ("Before, 5 s", "redirect-before"),
+        ("After, 5 s", "redirect-pooled"),
+        ("After, 20 s", "redirect-sustained"),
+    ):
+        lines.append(recorded_rates(record, "http", label))
+    lines += [
+        "",
+        "### Mixed API and HTTPS with a larger upstream buffer",
+        "",
+        "With an 8 KiB pooled buffer, GoForj sent the 4 KiB test payload and its headers in one upstream write. One in four mixed API requests sends this POST. The other proxies kept the same settings. The HTTPS workload uses only GET requests.",
+        "",
+        "Each row shows the median of two five-second trials. See the [latency, CPU and memory comparison](bench/records/forward-8k/comparison.md) and the separate [write counters](bench/records/api-writes-8k/comparison.md).",
+        "",
+        row("Requests per second", NAMES.values()),
+        divider,
+    ]
+    for mode, workload in (("api", "Mixed API"), ("tls", "HTTPS, 1 KiB")):
+        for record, size in (("forward-before", 4), ("forward-8k", 8)):
+            lines.append(
+                recorded_rates(record, mode, f"{workload} ({size} KiB buffer)")
+            )
     return "\n".join(lines)
 
 

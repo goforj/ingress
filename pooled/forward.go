@@ -34,7 +34,9 @@ func stripConnectionHeaders(h hopHeaders) {
 // NewClient owns a single upstream connection pool for one route.
 func NewClient(addr string) *fasthttp.HostClient {
 	return &fasthttp.HostClient{
-		Addr:                      addr,
+		Addr: addr,
+		// Leave room for forwarding headers alongside a 4 KiB body in one upstream write.
+		WriteBufferSize:           8 << 10,
 		MaxConns:                  1024,
 		MaxIdleConnDuration:       time.Minute,
 		MaxIdemponentCallAttempts: 1,

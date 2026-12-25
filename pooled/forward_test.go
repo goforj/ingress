@@ -92,3 +92,43 @@ func BenchmarkPeerHeaders(b *testing.B) {
 		setPeerHeaders(&ctx)
 	}
 }
+
+type countedWrites struct {
+	net.Conn
+	calls int
+	wire  bytes.Buffer
+}
+
+// Write counts calls at the boundary between the pooled writer and the upstream socket.
+func (w *countedWrites) Write(p []byte) (int, error) {
+	w.calls++
+	return w.wire.Write(p)
+}
+
+// TestUpstreamWrites checks that a page-sized POST fits with its headers and larger bodies still flush.
+func TestUpstreamWrites(t *testing.T) {
+	client := NewClient("web:3000")
+	for _, size := range []int{4096, 16384} {
+		var req fasthttp.Request
+		req.Header.SetMethod("POST")
+		req.SetRequestURI("http://web:3000/submit")
+		req.Header.Set("X-Forwarded-Host", "example.com")
+		req.SetBody(payload[:size])
+		var conn countedWrites
+		writer := client.AcquireWriter(&conn)
+		if err := req.Write(writer); err != nil {
+			t.Fatal(err)
+		}
+		if err := writer.Flush(); err != nil {
+			t.Fatal(err)
+		}
+		client.ReleaseWriter(writer)
+		_, body, ok := bytes.Cut(conn.wire.Bytes(), []byte("\r\n\r\n"))
+		if !ok || !bytes.Equal(body, payload[:size]) {
+			t.Fatalf("%d byte request body changed", size)
+		}
+		if size == 4096 && conn.calls != 1 {
+			t.Errorf("4 KiB POST took %d writes, want one", conn.calls)
+		}
+	}
+}

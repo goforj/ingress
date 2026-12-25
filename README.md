@@ -173,9 +173,9 @@ Each registration replaces the project's previous managed set. An empty object r
 
 The **experimental pooled GoForj Ingress image** ran against Traefik 3.8.3, Caddy 2.11.9, and NGINX 1.30.9 on one Linux host. Each proxy had two CPUs and used the same backend. These short trials measure forwarding performance under the [selected workloads](bench/README.md#choose-a-workload). Production traffic may differ.
 
-### Verified operations per second
+### Original comparison in operations per second
 
-Higher values are better. The table shows medians from two trials. The second trial reversed the proxy order. Timed workloads ran for three seconds per trial. The fresh TLS test opened 15,000 connections per trial.
+The original run predates the pooled redirect listener and larger upstream buffer. See the follow-up measurements below for those changes. Higher values are better. The table shows medians from two trials. The second trial reversed the proxy order. Timed workloads ran for three seconds per trial. The fresh TLS test opened 15,000 connections per trial.
 
 <!-- benchmarks:start -->
 
@@ -203,18 +203,32 @@ The client used 512 persistent TLS 1.3 connections to fetch 1 KiB responses over
 | Peak memory (MiB) | 38.43 | 275.08 | 113.99 | 30.82 |
 | CPU per request (µs) | 18.06 | 40.33 | 52.41 | 17.68 |
 
+[Original report and image digests](bench/observations/four-proxy/report.md) · [Raw samples](bench/observations/four-proxy/samples.jsonl) · [Download CSV](bench/observations/four-proxy/results.csv)
+
 ### HTTP redirects with the pooled listener
 
-In a separate [before and after comparison](bench/records/redirect-pooled/comparison.md), 64 clients requested `GET /` over persistent connections. Each proxy ran twice for five seconds per trial. The client checked the redirect status and HTTPS destination. Requests with query strings or escaped paths still use the standard redirect handler.
+In a separate [before and after comparison](bench/records/redirect-pooled/comparison.md), 64 clients requested `GET /` over persistent connections. Each proxy ran twice for five seconds per trial. We repeated the test with [20-second trials](bench/records/redirect-sustained/report.md) on the updated build. The client checked the redirect status and HTTPS destination. Requests with query strings or escaped paths still use the standard redirect handler.
 
 | Redirects per second | GoForj | Traefik | Caddy | NGINX |
 |---|---:|---:|---:|---:|
-| Before | 218,336 | 147,034 | 150,242 | 410,186 |
-| After | 369,698 | 147,254 | 149,196 | 411,181 |
+| Before, 5 s | 218,336 | 147,034 | 150,242 | 410,186 |
+| After, 5 s | 369,698 | 147,254 | 149,196 | 411,181 |
+| After, 20 s | 371,339 | 147,314 | 150,471 | 412,309 |
+
+### Mixed API and HTTPS with a larger upstream buffer
+
+With an 8 KiB pooled buffer, GoForj sent the 4 KiB test payload and its headers in one upstream write. One in four mixed API requests sends this POST. The other proxies kept the same settings. The HTTPS workload uses only GET requests.
+
+Each row shows the median of two five-second trials. See the [latency, CPU and memory comparison](bench/records/forward-8k/comparison.md) and the separate [write counters](bench/records/api-writes-8k/comparison.md).
+
+| Requests per second | GoForj | Traefik | Caddy | NGINX |
+|---|---:|---:|---:|---:|
+| Mixed API (4 KiB buffer) | 130,791 | 57,696 | 41,940 | 137,910 |
+| Mixed API (8 KiB buffer) | 139,483 | 58,009 | 41,396 | 135,592 |
+| HTTPS, 1 KiB (4 KiB buffer) | 113,299 | 49,987 | 37,716 | 115,080 |
+| HTTPS, 1 KiB (8 KiB buffer) | 112,361 | 49,847 | 38,039 | 115,549 |
 
 <!-- benchmarks:end -->
-
-[Full comparison and image digests](bench/observations/four-proxy/report.md) · [Raw samples](bench/observations/four-proxy/samples.jsonl) · [Download CSV](bench/observations/four-proxy/results.csv)
 
 ### Run the comparison
 
