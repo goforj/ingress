@@ -162,6 +162,8 @@ The [four-proxy report](observations/four-proxy/report.md) includes all trials, 
 
 To share a complete run that failed verification, copy its `plan.json` and `samples.jsonl` into a new directory under `bench/observations/`. Run `./bench/run --report` with that directory to generate the report and CSV. Check in all four files. The offline tests replay these observations and reject them as comparison baselines.
 
+Run `python3 bench/readme.py` to refresh the [README tables](../README.md#benchmarks) from the saved four-proxy samples. The offline tests check that the tables match.
+
 ## Find the source
 
 | File | Responsibility |

@@ -8,6 +8,7 @@ import unittest
 from pathlib import Path
 
 import proxies
+import readme
 import report
 import worker
 
@@ -276,6 +277,11 @@ class Reports(unittest.TestCase):
         self.assertFalse((self.root / "failed").exists())
         with self.assertRaises(ValueError):
             report.render(source, bad)
+
+    def test_readme_snapshot(self):
+        self.assertEqual(
+            readme.README.read_text(), readme.refreshed(), "Run python3 bench/readme.py"
+        )
 
     def test_observations(self):
         # Preserve failed trials as evidence without admitting them as baselines.

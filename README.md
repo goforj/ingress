@@ -171,13 +171,51 @@ Each registration replaces the project's previous managed set. An empty object r
 
 ## Benchmarks
 
-See [GoForj Ingress, Traefik, Caddy, and NGINX side by side](bench/observations/four-proxy/report.md) or run your own comparison. Use a [Linux Docker host](bench/README.md#set-up-the-lab) and replace `docker@lab` with your SSH destination.
+The **experimental pooled GoForj Ingress image** ran against Traefik 3.8.3, Caddy 2.11.9, and NGINX 1.30.9 on one Linux host. Each proxy had two CPUs and used the same backend. These short trials measure forwarding performance under the [selected workloads](bench/README.md#choose-a-workload). Production traffic may differ.
+
+### Verified operations per second
+
+Higher values are better. The table shows medians from two trials. The second trial reversed the proxy order. Timed workloads ran for three seconds per trial. The fresh TLS test opened 15,000 connections per trial.
+
+<!-- benchmarks:start -->
+
+| Workload | GoForj | Traefik | Caddy | NGINX |
+|---|---:|---:|---:|---:|
+| HTTPS, 1 KiB | 110,722 | 48,917 | 37,665 | 113,015 |
+| Mixed API | 122,144 | 56,846 | 41,991 | 131,582 |
+| Upload, 1 MiB | 3,126 | 3,021 | 2,881 | 2,204 |
+| Download, 1 MiB | 2,513 | 2,460 | 2,450 | 1,186 |
+| Event streams | 314 | 313 | 314 | 313 |
+| Fresh TLS connections | 8,430 | 6,964 | 6,524 | 5,817 |
+| HTTP redirects | 220,290 | 147,243 | 148,884 | 407,300 |
+| TCP relay | 177,899 | 136,155 | N/A | 163,478 |
+| UDP echoes | 240,643 | FAIL (334 errors) | N/A | 219,577 |
+
+Stock Caddy has no raw TCP or UDP listener. The UDP test uses 256 clients and a 250 ms deadline. FAIL marks a workload that failed verification in at least one trial.
+
+### Persistent HTTPS
+
+The client used 512 persistent TLS 1.3 connections to fetch 1 KiB responses over HTTP/1.1. Lower values are better.
+
+| Metric | GoForj | Traefik | Caddy | NGINX |
+|---|---:|---:|---:|---:|
+| p99 latency (ms) | 6.57 | 23.12 | 23.53 | 5.93 |
+| Peak memory (MiB) | 38.43 | 275.08 | 113.99 | 30.82 |
+| CPU per request (µs) | 18.06 | 40.33 | 52.41 | 17.68 |
+
+<!-- benchmarks:end -->
+
+[Full comparison and image digests](bench/observations/four-proxy/report.md) · [Raw samples](bench/observations/four-proxy/samples.jsonl) · [Download CSV](bench/observations/four-proxy/results.csv)
+
+### Run the comparison
+
+Replace `docker@lab` with your [Linux Docker host](bench/README.md#set-up-the-lab). The runner prints all four proxies side by side and saves the results in Markdown and CSV.
 
 ```sh
-./bench/run --host docker@lab --pooled --cases tls api --seconds 5 --repeat 2
+./bench/run --host docker@lab --pooled --seconds 3 --repeat 2
 ```
 
-The terminal and Markdown report compare throughput, errors, p99 latency, peak memory, and CPU time. The linked run includes failed UDP checks for Traefik. Stock Caddy has no raw TCP or UDP module, so those cells show `N/A`. The [benchmark guide](bench/README.md) covers saved samples, offline replay, and CPU profiling.
+### Earlier experiments
 
 | Question | Recorded evidence |
 |---|---|
