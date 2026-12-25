@@ -153,14 +153,14 @@ Workers start after their first socket arrives and park through Go's network pol
 
 Split requests, pipelining, request bodies, unknown hosts and certificate challenges move to the full server with their original bytes. A blocked response writer finishes independently before the socket returns to a worker. Shutdown waits for those writes and for active requests delegated to the full server.
 
-The [64-client comparison](records/redirect-64-crossover/comparison.md) and [512-client comparison](records/redirect-512-crossover/comparison.md) each used four eight-second trials. The clean baselines ran on the same host. A [four-client check](records/redirect-4-crossover/comparison.md) used two four-second trials against the earlier writer-reuse baseline. The README includes throughput, p99 and peak memory for all four proxies side by side. To repeat either comparison with a clean baseline, use its record.
+The [64-client comparison](records/redirect-64-stable/comparison.md) and [512-client comparison](records/redirect-512-stable/comparison.md) each used four eight-second trials. The clean baselines ran on the same host. A [four-client check](records/redirect-4-stable/comparison.md) used two four-second trials against the earlier writer-reuse baseline. All three confirmations used committed source with a clean working tree. The README includes throughput, p99 and peak memory for all four proxies side by side. To repeat either comparison with a clean baseline, use its record.
 
 ```sh
 ./bench/run --host docker@lab --compare bench/records/redirect-64-clean
 ./bench/run --host docker@lab --compare bench/records/redirect-512-clean
 ```
 
-Also test persistent HTTPS and mixed API requests while the cleartext listener is idle.
+Also test persistent HTTPS and mixed API requests while the cleartext listener is idle. The [clean-source confirmation](records/tls-api-stable/comparison.md) retains the original throughput. NGINX still has lower p99 latency and peak memory in these two workloads.
 
 ```sh
 ./bench/run --host docker@lab --compare bench/records/tls-api-original-clean

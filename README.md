@@ -177,18 +177,20 @@ The **experimental pooled GoForj Ingress image** ran against Traefik 3.8.3, Cadd
 
 ### Mixed API and persistent HTTPS
 
-GoForj hands the buffered response body to the client writer without copying it. Large downloads and event streams use a separate streaming path. The [before and after comparison](bench/records/response-swap/comparison.md) includes all four workloads.
+GoForj hands the buffered response body to the client writer without copying it. Large downloads and event streams use a separate streaming path. The [buffer comparison](bench/records/response-swap/comparison.md) includes all four workloads. These [confirmation results](bench/records/tls-api-stable/comparison.md) use committed source with a clean working tree.
 
 Each proxy served 128 mixed API clients and 512 HTTPS clients in separate workloads. The two 5-second trials ran in opposite proxy orders. Rates and p99 latencies are medians. Memory is the highest sample across both trials.
 
 | Metric | GoForj | Traefik | Caddy | NGINX |
 |---|---:|---:|---:|---:|
-| Mixed API, requests/s | 140,007 | 58,373 | 42,169 | 135,065 |
-| Mixed API, p99 (ms) | 2.01 | 7.44 | 7.87 | 1.69 |
-| Mixed API, peak memory (MiB) | 17.15 | 108.16 | 47.26 | 13.27 |
-| HTTPS, 1 KiB, requests/s | 114,095 | 50,002 | 38,311 | 116,766 |
-| HTTPS, 1 KiB, p99 (ms) | 6.44 | 21.61 | 22.88 | 5.22 |
-| HTTPS, 1 KiB, peak memory (MiB) | 36.59 | 273.39 | 128.44 | 31.14 |
+| Mixed API, requests/s | 141,712 | 58,028 | 42,195 | 137,956 |
+| Mixed API, p99 (ms) | 1.98 | 7.55 | 7.85 | 1.49 |
+| Mixed API, peak memory (MiB) | 18.11 | 106.01 | 43.54 | 13.22 |
+| HTTPS, 1 KiB, requests/s | 114,310 | 49,847 | 37,941 | 114,710 |
+| HTTPS, 1 KiB, p99 (ms) | 6.31 | 21.62 | 22.99 | 5.47 |
+| HTTPS, 1 KiB, peak memory (MiB) | 36.62 | 269.89 | 122.04 | 31.10 |
+
+NGINX retained lower p99 latency and peak memory in both workloads. Persistent HTTPS throughput was nearly equal.
 
 ### 2,000 active HTTPS clients
 
@@ -203,6 +205,8 @@ GoForj rejected requests in the [first run](bench/observations/tls2k-busy/report
 | After, requests/s | 89,643 | 40,745 | 32,911 | 88,030 |
 | After, p99 (ms) | 26.62 | 79.83 | 80.43 | 25.29 |
 | After, peak memory (MiB) | 111.29 | 710.45 | 330.20 | 106.81 |
+
+NGINX retained lower p99 latency and peak memory at 2,000 clients.
 
 ### Original comparison in operations per second
 
@@ -243,13 +247,15 @@ Each cell shows **redirects/s, p99 latency (ms) and peak memory (MiB)**. The cli
 | Persistent clients | GoForj | Traefik | Caddy | NGINX |
 |---|---:|---:|---:|---:|
 | [4, Before](bench/records/redirect-4-recycle/report.md) | 226,293 / 0.04 / 7.41 | 133,682 / 0.13 / 39.88 | 136,580 / 0.13 / 24.40 | 264,062 / 0.04 / 4.91 |
-| [4, Shared workers](bench/records/redirect-4-crossover/comparison.md) | 223,259 / 0.04 / 7.68 | 131,687 / 0.13 / 37.54 | 137,410 / 0.13 / 24.57 | 265,209 / 0.04 / 5.14 |
+| [4, Shared workers](bench/records/redirect-4-stable/comparison.md) | 227,886 / 0.04 / 7.44 | 133,122 / 0.13 / 38.57 | 138,854 / 0.13 / 23.72 | 271,614 / 0.03 / 5.14 |
 | [64, Before](bench/records/redirect-64-clean/report.md) | 384,673 / 0.27 / 8.68 | 147,005 / 1.86 / 47.00 | 150,051 / 1.88 / 24.76 | 412,471 / 0.21 / 6.20 |
-| [64, Shared workers](bench/records/redirect-64-crossover/comparison.md) | 429,052 / 0.31 / 8.52 | 147,061 / 1.86 / 45.01 | 150,067 / 1.88 / 25.12 | 410,578 / 0.21 / 6.13 |
+| [64, Shared workers](bench/records/redirect-64-stable/comparison.md) | 432,723 / 0.30 / 6.73 | 147,285 / 1.85 / 44.18 | 150,422 / 1.87 / 25.00 | 412,181 / 0.20 / 5.96 |
 | [512, Before](bench/records/redirect-512-clean/report.md) | 391,319 / 1.84 / 17.00 | 132,596 / 10.11 / 66.20 | 151,167 / 6.66 / 39.75 | 402,533 / 1.75 / 9.59 |
-| [512, Shared workers](bench/records/redirect-512-crossover/comparison.md) | 453,439 / 1.70 / 12.50 | 132,805 / 10.12 / 67.96 | 151,292 / 6.61 / 39.48 | 401,114 / 1.72 / 9.81 |
+| [512, Shared workers](bench/records/redirect-512-stable/comparison.md) | 449,360 / 1.71 / 12.25 | 133,623 / 9.96 / 64.01 | 151,975 / 6.52 / 38.27 | 402,276 / 1.72 / 9.60 |
 
-[Reproduce the worker comparison](bench/README.md#shared-redirect-workers) · [TLS/API idle-wait check](bench/records/tls-api-runtime-poller/comparison.md) · [Earlier writer reuse](bench/records/redirect-512-recycle/comparison.md) · [Profile memory under load](bench/README.md#profile-memory-under-load)
+The shared-worker confirmations use committed source with a clean working tree. NGINX remained faster at four clients and used less peak memory at every client count.
+
+[Reproduce the worker comparison](bench/README.md#shared-redirect-workers) · [TLS/API confirmation](bench/records/tls-api-stable/comparison.md) · [TLS/API idle-wait check](bench/records/tls-api-runtime-poller/comparison.md) · [Earlier writer reuse](bench/records/redirect-512-recycle/comparison.md) · [Profile memory under load](bench/README.md#profile-memory-under-load)
 
 ### Complete workload sweep
 

@@ -47,11 +47,11 @@ def snapshot():
         "udp": "UDP echoes",
     }
     divider = "|---|---:|---:|---:|---:|"
-    latest_plan, _, latest = report.load(ROOT / "records/response-swap")
+    latest_plan, _, latest = report.load(ROOT / "records/tls-api-stable")
     lines = [
         "### Mixed API and persistent HTTPS",
         "",
-        "GoForj hands the buffered response body to the client writer without copying it. Large downloads and event streams use a separate streaming path. The [before and after comparison](bench/records/response-swap/comparison.md) includes all four workloads.",
+        "GoForj hands the buffered response body to the client writer without copying it. Large downloads and event streams use a separate streaming path. The [buffer comparison](bench/records/response-swap/comparison.md) includes all four workloads. These [confirmation results](bench/records/tls-api-stable/comparison.md) use committed source with a clean working tree.",
         "",
         f"Each proxy served {latest_plan['cases']['api']} mixed API clients and {latest_plan['cases']['tls']} HTTPS clients in separate workloads. The two {latest_plan['seconds']}-second trials ran in opposite proxy orders. Rates and p99 latencies are medians. Memory is the highest sample across both trials.",
         "",
@@ -61,6 +61,10 @@ def snapshot():
     current = report.group(latest)
     for mode, name in (("api", "Mixed API"), ("tls", "HTTPS, 1 KiB")):
         lines.extend(metrics(current, mode, name, "requests/s"))
+    lines += [
+        "",
+        "NGINX retained lower p99 latency and peak memory in both workloads. Persistent HTTPS throughput was nearly equal.",
+    ]
     capacity, _, samples_2k = report.load(ROOT / "records/tls2k-wait")
     _, _, busy = report.load(ROOT / "observations/tls2k-busy")
     lines += [
@@ -81,6 +85,8 @@ def snapshot():
         )
     lines.extend(metrics(report.group(samples_2k), "tls2k", "After", "requests/s"))
     lines += [
+        "",
+        "NGINX retained lower p99 latency and peak memory at 2,000 clients.",
         "",
         "### Original comparison in operations per second",
         "",
@@ -132,7 +138,7 @@ def snapshot():
     ]
     for clients in (4, 64, 512):
         baseline = "recycle" if clients == 4 else "clean"
-        for variant, label in ((baseline, "Before"), ("crossover", "Shared workers")):
+        for variant, label in ((baseline, "Before"), ("stable", "Shared workers")):
             record = f"redirect-{clients}-{variant}"
             _, _, samples = report.load(ROOT / "records" / record)
             groups = report.group(samples)
@@ -149,7 +155,9 @@ def snapshot():
             lines.append(row(f"[{clients}, {label}](bench/records/{record}/{document})", cells))
     lines += [
         "",
-        "[Reproduce the worker comparison](bench/README.md#shared-redirect-workers) · [TLS/API idle-wait check](bench/records/tls-api-runtime-poller/comparison.md) · [Earlier writer reuse](bench/records/redirect-512-recycle/comparison.md) · [Profile memory under load](bench/README.md#profile-memory-under-load)",
+        "The shared-worker confirmations use committed source with a clean working tree. NGINX remained faster at four clients and used less peak memory at every client count.",
+        "",
+        "[Reproduce the worker comparison](bench/README.md#shared-redirect-workers) · [TLS/API confirmation](bench/records/tls-api-stable/comparison.md) · [TLS/API idle-wait check](bench/records/tls-api-runtime-poller/comparison.md) · [Earlier writer reuse](bench/records/redirect-512-recycle/comparison.md) · [Profile memory under load](bench/README.md#profile-memory-under-load)",
         "",
         "### Complete workload sweep",
         "",
