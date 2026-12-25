@@ -3,16 +3,28 @@
 import argparse
 import gzip
 import json
+import shutil
 import sys
 import time
 from datetime import datetime
 from pathlib import Path
 from statistics import median
 
+import charts
+from report import record_path
+
+ARCHIVE = Path(__file__).resolve().parent / "soaks"
 GO = ("native", "pooled")
 ENGINES = (*GO, "traefik", "caddy", "nginx")
 LABELS = ("GoForj native", "GoForj pooled", "Traefik", "Caddy", "NGINX")
 INTERVAL = 5
+
+
+def samples(folder):
+    source = folder / "samples.jsonl"
+    if source.exists():
+        return source.read_bytes()
+    return gzip.decompress((folder / "samples.jsonl.gz").read_bytes())
 
 
 def load(folder, progress=False):
@@ -26,11 +38,7 @@ def load(folder, progress=False):
         or set(plan["images"]) != set(ENGINES)
     ):
         raise ValueError("Expected five distinct proxy images and 1 to 1440 minutes")
-    source = folder / "samples.jsonl"
-    if source.exists():
-        data = source.read_bytes()
-    else:
-        data = gzip.decompress((folder / "samples.jsonl.gz").read_bytes())
+    data = samples(folder)
     if progress:
         data = data[: data.rfind(b"\n") + 1]
     lines = data.splitlines()
@@ -223,18 +231,65 @@ def report(plan, series):
     return "\n\n".join(text) + "\n", passed and not live
 
 
+def artifacts(folder):
+    """Recreate both presentation files from a complete set of minute samples."""
+    plan, series = load(folder)
+    text, passed = report(plan, series)
+    memory = {
+        label: [row["anon_bytes"] / 1048576 for row in series[engine][1:]]
+        for engine, label in zip(ENGINES, LABELS)
+    }
+    raw = "samples.jsonl" if (folder / "samples.jsonl").exists() else "samples.jsonl.gz"
+    text += (
+        "\n## Memory over time\n\n"
+        "![Anonymous memory in MiB for all five images, sampled once per minute.](memory.svg)\n\n"
+        f"[Images and driver](plan.json) · [Minute samples]({raw})\n"
+    )
+    return {"report.md": text, "memory.svg": charts.memory_chart(memory)}, passed
+
+
+def save(folder):
+    files, passed = artifacts(folder)
+    for name, content in files.items():
+        (folder / name).write_text(content)
+    return files["report.md"], passed
+
+
+def record(folder, name):
+    """Archive only the inputs needed for offline replay and their derived files."""
+    dest = record_path(ARCHIVE, name)
+    dest.mkdir(parents=True)
+    try:
+        shutil.copyfile(folder / "plan.json", dest / "plan.json")
+        data = gzip.compress(samples(folder), mtime=0)
+        (dest / "samples.jsonl.gz").write_bytes(data)
+        text, passed = save(dest)
+        if not passed:
+            raise ValueError("Cannot record a failed soak")
+    except BaseException:
+        shutil.rmtree(dest)
+        raise
+    return text
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("folder", type=Path)
-    parser.add_argument(
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument(
         "--progress",
         action="store_true",
         help="Show completed minutes from an ongoing run",
     )
+    modes.add_argument(
+        "--record", metavar="NAME", help="Save a passing run under bench/soaks/NAME"
+    )
     args = parser.parse_args()
     try:
-        plan, series = load(args.folder, args.progress)
-        content, passed = report(plan, series)
+        if args.record is not None:
+            content, passed = record(args.folder, args.record), True
+        else:
+            content, passed = report(*load(args.folder, args.progress))
     except (KeyError, TypeError, ValueError, OSError, EOFError) as exc:
         parser.error(str(exc))
     sys.stdout.write(content)

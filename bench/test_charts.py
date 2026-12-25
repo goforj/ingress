@@ -117,3 +117,18 @@ class Charts(unittest.TestCase):
                     ElementTree.tostring(logo.find(path)).strip(),
                     ElementTree.tostring(banner.find(path)).strip(),
                 )
+
+    def test_memory_chart_uses_the_full_duration_and_a_shared_scale(self):
+        raw = {"Native": [0] * 1380, "Pooled": [40] * 1380, "Control": [10] * 1380}
+        chart = ElementTree.fromstring(charts.memory_chart(raw))
+        self.assertIn("23 h", chart.findtext("{*}title"))
+        labels = [
+            t.text for t in chart.findall("{*}text") if t.attrib.get("y") == "412"
+        ]
+        self.assertEqual(labels, ["0 h", "4 h", "8 h", "12 h", "16 h", "20 h", "23 h"])
+        for line, expected in zip(
+            chart.findall(".//{*}polyline"), [376, 124, 313], strict=True
+        ):
+            points = line.attrib["points"].split()
+            self.assertEqual(len(points), 1380)
+            self.assertEqual({float(p.split(",")[1]) for p in points}, {expected})

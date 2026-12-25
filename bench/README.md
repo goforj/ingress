@@ -137,7 +137,7 @@ During every burst, the runner switches each Go proxy between two backends and w
 
 ### Read a soak report
 
-Open `report.md` in the printed directory under `bench/results/`. To pick a directory, pass `--output` with a new path. `plan.json` identifies the images and driver. `samples.jsonl` contains one resource sample per proxy at startup and after each minute. Each traffic entry includes its verified count, errors, p99 and maximum latency in microseconds.
+Open `report.md` in the printed directory under `bench/results/`. To pick a directory, pass `--output` with a new path. `plan.json` identifies the images and driver. `samples.jsonl` contains one resource sample per proxy at startup and after each minute. Each traffic entry includes its verified count, errors, p99 and maximum latency in microseconds. The chart in `memory.svg` plots anonymous memory for all five proxies on one scale.
 
 The runner checks every minute for missing traffic, the expected backend, live certificate expiry and out-of-memory kills. Failed checks, exchange errors, an incomplete run or a failed driver result in a nonzero exit. A late response may cause the driver to skip a tick. The report shows verified exchanges as a percentage of scheduled exchanges so those delays remain visible.
 
@@ -145,6 +145,12 @@ To inspect a run in progress, pass its directory to the report reader. The previ
 
 ```sh
 python3 bench/soak_report.py bench/results/four-hours --progress
+```
+
+To save a completed run, use `--record` with a new name. The command rejects incomplete or failed runs. It writes the original plan, compressed minute samples, report and chart under `bench/soaks/`.
+
+```sh
+python3 bench/soak_report.py bench/results/four-hours --record four-hours
 ```
 
 ## Profile the Go proxy

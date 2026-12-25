@@ -367,8 +367,7 @@ def execute(args, output):
 
 
 def finish(output):
-    text, passed = soak_report.report(*soak_report.load(output))
-    (output / "report.md").write_text(text)
+    text, passed = soak_report.save(output)
     print(text, end="")
     if not passed:
         raise SystemExit(1)

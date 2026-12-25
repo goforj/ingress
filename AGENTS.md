@@ -23,3 +23,9 @@ Use an authorized Linux Docker host. [Record a baseline](bench/README.md#compare
 Keep the client, backend, proxy configurations, and pinned images constant across a comparison. New runs compare GoForj, Traefik, Caddy, and NGINX. Keep all four columns visible and mark unsupported cases explicitly. If the workload changes, record a new baseline. Check errors, p99, CPU, peak memory, and the other proxies before attributing a change to Go. Use separate profiled runs for allocation analysis.
 
 Save passing runs with `--record`. Keep complete failed runs for investigation under [bench/observations](bench/README.md#review-a-run-with-errors). Include both named records for a comparison. Keep the source commit, dirty flag, and raw samples intact. The runner generates Markdown and CSV from the inputs. Leave scratch results, CPU profiles, and host credentials out of Git.
+
+## Check sustained traffic
+
+Run [the soak test](bench/README.md#run-a-soak-test) on a Linux Docker host. Use `./bench/soak.py --minutes 1` to check the harness and `./bench/soak.py` for four hours of traffic. The two Go images switch routes during bursts and renew short-lived certificates. The other proxies have static routes and certificates. The paced counts measure continuity and depend on which protocols each proxy serves.
+
+Use [the report reader](bench/README.md#read-a-soak-report) to inspect a live run or archive a complete one. Regenerate the [README charts and tables](bench/README.md#refresh-the-readme-charts) with `python3 bench/readme.py` after updating the featured throughput records.

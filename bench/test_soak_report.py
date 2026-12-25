@@ -10,6 +10,8 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
+from unittest.mock import patch
+from xml.etree import ElementTree
 
 import soak
 import soak_report
@@ -114,6 +116,60 @@ class SoakReplay(unittest.TestCase):
             soak.finish(self.root)
         self.assertEqual(caught.exception.code, 1)
         self.assertIn("Issues detected", report.read_text())
+
+    def test_save_and_replay_archive(self):
+        root = self.root / "archive"
+        dest = root / "pilot"
+        with (
+            patch.object(soak_report, "ARCHIVE", root),
+            patch.object(
+                sys, "argv", ["soak_report.py", str(self.root), "--record", "pilot"]
+            ),
+            contextlib.redirect_stdout(io.StringIO()),
+        ):
+            self.assertEqual(soak_report.main(), 0)
+            for name in ("pilot", "../other"):
+                with self.subTest(name=name), self.assertRaises(ValueError):
+                    soak_report.record(self.root, name)
+        self.assertEqual(
+            sorted(p.name for p in dest.iterdir()),
+            ["memory.svg", "plan.json", "report.md", "samples.jsonl.gz"],
+        )
+        self.assertEqual(soak_report.samples(dest), self.samples.read_bytes())
+        self.assertEqual(
+            (dest / "plan.json").read_bytes(), (self.root / "plan.json").read_bytes()
+        )
+        files, passed = soak_report.artifacts(dest)
+        self.assertTrue(passed)
+        for name, content in files.items():
+            self.assertEqual((dest / name).read_text(), content)
+        self.assertIn("(samples.jsonl.gz)", files["report.md"])
+        chart = ElementTree.fromstring(files["memory.svg"])
+        lines = chart.findall(".//{*}polyline")
+        self.assertEqual(len(lines), 5)
+        for line in lines:
+            points = line.attrib["points"].split()
+            self.assertEqual(len(points), 16)
+            self.assertEqual(points[0], "124.7,363.4")
+            self.assertEqual(points[-1], "930.0,174.4")
+
+    def test_record_rejects_incomplete_or_failed_input(self):
+        root = self.root / "archive"
+        self.rows[6]["traffic"]["api"]["errors"] = 2
+        self.write()
+        with (
+            patch.object(soak_report, "ARCHIVE", root),
+            self.assertRaisesRegex(ValueError, "failed soak"),
+        ):
+            soak_report.record(self.root, "failed")
+        self.assertFalse((root / "failed").exists())
+        self.samples.write_bytes(b"")
+        with (
+            patch.object(soak_report, "ARCHIVE", root),
+            self.assertRaisesRegex(ValueError, "complete minutes"),
+        ):
+            soak_report.record(self.root, "missing")
+        self.assertFalse((root / "missing").exists())
 
     def run_report(self, *args):
         return subprocess.run(
