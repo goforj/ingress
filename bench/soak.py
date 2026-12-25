@@ -9,16 +9,17 @@ import os
 import platform
 import signal
 import subprocess
+import sys
 import tempfile
 import time
 import uuid
 from pathlib import Path
 
+import soak_report
 from proxies import CADDY, TRAEFIK, control
+from soak_report import ENGINES, GO, INTERVAL
 
 HERE = Path(__file__).resolve().parent
-GO = ("native", "pooled")
-ENGINES = (*GO, "traefik", "caddy", "nginx")
 ISSUER = """issuer.lab.test {
     tls internal
     acme_server {
@@ -29,7 +30,9 @@ ISSUER = """issuer.lab.test {
 
 
 def docker(*args):
-    return subprocess.check_output(["docker", *args], text=True, timeout=60).strip()
+    return subprocess.check_output(
+        ["docker", *args], text=True, timeout=60, stderr=subprocess.PIPE
+    ).strip()
 
 
 def wait_until(at):
@@ -174,6 +177,7 @@ def prepare(stack, path, engine, images, driver):
             ],
             timeout=15,
             check=True,
+            stderr=subprocess.PIPE,
         )
         if engine == "nginx":
             filename = "nginx.conf"
@@ -272,7 +276,6 @@ def execute(args, output):
         "traefik": TRAEFIK,
     }
     paths, targets, clients = {}, {}, {}
-    failures = 0
     with (
         tempfile.TemporaryDirectory(prefix="ingress-soak-") as tmp,
         contextlib.ExitStack() as stack,
@@ -294,6 +297,7 @@ def execute(args, output):
             "arch": platform.machine(),
             "kernel": platform.release(),
             "driver_sha256": hashlib.sha256(args.driver.read_bytes()).hexdigest(),
+            "runner_sha256": hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
             "docker": docker("version", "--format", "{{.Server.Version}}"),
         }
         (output / "plan.json").write_text(json.dumps(plan, indent=2) + "\n")
@@ -314,7 +318,7 @@ def execute(args, output):
                 str(start_time),
                 str(args.minutes),
             )
-        print("Ready", start_time, args.minutes, flush=True)
+        print(f"Starting soak. Results in {output}", flush=True)
         with (output / "samples.jsonl").open("w") as samples:
             for minute in range(args.minutes + 1):
                 # Allow the final in-flight requests to finish before reading their counters.
@@ -337,7 +341,6 @@ def execute(args, output):
                         except subprocess.CalledProcessError:
                             # Keep recording after a failed handshake to measure the recovery interval.
                             sample["certificate_error"] = True
-                            failures += 1
                     if minute:
                         line = json.loads(
                             docker("logs", "--tail", "1", clients[engine])
@@ -345,26 +348,53 @@ def execute(args, output):
                         if line["minute"] != minute:
                             raise RuntimeError(f"{engine} missing minute {minute}")
                         sample["traffic"] = line["traffic"]
-                        failures += sum(m["errors"] for m in line["traffic"].values())
                     print(
                         json.dumps(sample, separators=(",", ":")),
                         file=samples,
                         flush=True,
                     )
-                if minute % 5 == 0 and minute < args.minutes:
+                if minute % INTERVAL == 0 and minute < args.minutes:
                     wait_until(start_time + 60 * minute + 25)
                     for engine in GO:
                         proxy = targets[engine][1]
-                        register(proxy, 7001 if minute % 10 == 0 else 7000)
+                        register(proxy, 7000 if (minute // INTERVAL) % 2 else 7001)
                         manage(proxy, "drain", "--domain", "fixture.test")
                 if minute % 15 == 0:
                     print("Sampled minute", minute, flush=True)
         for engine, client in clients.items():
             if docker("wait", client) != "0":
                 raise RuntimeError(f"{engine} driver failed")
-        print("Completed", args.minutes, "minutes with", failures, "errors", flush=True)
-        if failures:
-            raise SystemExit(1)
+
+
+def finish(output):
+    text, passed = soak_report.report(*soak_report.load(output))
+    (output / "report.md").write_text(text)
+    print(text, end="")
+    if not passed:
+        raise SystemExit(1)
+
+
+def build(args, scratch):
+    """Build only missing inputs, without replacing any local image tags."""
+    if args.driver:
+        args.driver = args.driver.resolve(strict=True)
+    else:
+        args.driver = scratch / "driver"
+        subprocess.run(
+            ["go", "build", "-mod=readonly", "-trimpath", "-o", args.driver, "."],
+            cwd=HERE,
+            env=dict(os.environ, GOWORK="off", CGO_ENABLED="0", GOOS="linux"),
+            check=True,
+        )
+    for engine in GO:
+        if getattr(args, engine):
+            continue
+        image = subprocess.check_output(
+            ["docker", "build", "--quiet", "--target", engine, "."],
+            cwd=HERE.parent,
+            text=True,
+        ).strip()
+        setattr(args, engine, image)
 
 
 def interrupt(*_):
@@ -373,19 +403,46 @@ def interrupt(*_):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--native", required=True)
-    parser.add_argument("--pooled", required=True)
-    parser.add_argument("--driver", type=Path, required=True)
-    parser.add_argument("--minutes", type=int, default=240)
-    parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument(
+        "--minutes",
+        type=int,
+        default=240,
+        help="duration in minutes (1 to 1440, default 240)",
+    )
+    parser.add_argument(
+        "--output",
+        type=Path,
+        help="new directory for results (default bench/results/soak-<UTC>)",
+    )
+    parser.add_argument("--native", help="use an existing native image")
+    parser.add_argument("--pooled", help="use an existing pooled image")
+    parser.add_argument("--driver", type=Path, help="use an existing Linux driver")
     args = parser.parse_args()
     if not 1 <= args.minutes <= 1440:
         parser.error("use 1 to 1440 minutes")
-    args.driver = args.driver.resolve(strict=True)
+    if (
+        platform.system() != "Linux"
+        or not Path("/sys/fs/cgroup/cgroup.controllers").is_file()
+    ):
+        parser.error("run on a Linux Docker host with cgroup v2")
+    if not args.output:
+        args.output = (
+            HERE / "results" / time.strftime("soak-%Y%m%dT%H%M%SZ", time.gmtime())
+        )
+    if args.output.exists():
+        parser.error(f"output directory already exists: {args.output}")
     for sig in (signal.SIGHUP, signal.SIGTERM):
         signal.signal(sig, interrupt)
-    args.output.mkdir(mode=0o700, parents=True)
-    execute(args, args.output)
+    try:
+        with tempfile.TemporaryDirectory(prefix="ingress-driver-") as tmp:
+            build(args, Path(tmp))
+            args.output.mkdir(mode=0o700, parents=True)
+            execute(args, args.output)
+        finish(args.output)
+    except subprocess.CalledProcessError as exc:
+        sys.exit(exc.stderr or str(exc))
+    except (OSError, RuntimeError, ValueError, subprocess.TimeoutExpired) as exc:
+        sys.exit(str(exc))
 
 
 if __name__ == "__main__":

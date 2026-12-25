@@ -115,20 +115,15 @@ For a separate capacity check, use a host with space for at least 110,000 more c
 
 Use the soak test to check connections, route changes and certificate renewal under steady traffic. For maximum throughput, use [the short comparisons](#compare-a-change).
 
-Run these commands on a Linux Docker host with cgroup v2, Go 1.26 or later, Python 3.10 or later and OpenSSL. Use a new output directory for each run.
+On a Linux Docker host with cgroup v2, Go 1.26 or later, Python 3.10 or later and OpenSSL, run this from the repository root. The command builds both Go images and the load generator, then exercises all five images for four hours.
 
 ```sh
-docker build --target native -t forj-ingress:go .
-docker build --target pooled -t forj-ingress:pooled .
-mkdir -p bench/results
-CGO_ENABLED=0 GOWORK=off go -C bench build -trimpath -o results/driver .
-python3 bench/soak.py --native forj-ingress:go --pooled forj-ingress:pooled \
-  --driver bench/results/driver --minutes 240 --output bench/results/four-hours
+./bench/soak.py
 ```
 
-Use `--minutes 1` for a smoke test or up to `--minutes 1440` for a full day. A one-minute run includes a route change. Allow at least 15 minutes to exercise renewal.
+Use `--minutes 1` for a smoke test or `--minutes 1440` for a full day. A one-minute run includes a route change. Allow at least 15 minutes to exercise renewal. To reuse existing images or a Linux driver, pass `--native IMAGE`, `--pooled IMAGE` or `--driver PATH`.
 
-Both Go builds and the three pinned controls run concurrently on separate internal Docker networks. The runner publishes no ports and caps each container at one CPU and 256 MiB. It removes the containers and networks on exit. The driver and result files stay in `bench/results/`.
+Both Go builds and the three pinned controls run concurrently on separate internal Docker networks. The runner publishes no ports and caps each container at one CPU and 256 MiB. It removes the containers and networks on exit. Docker keeps cached images.
 
 | Traffic | Target per proxy |
 |---|---|
@@ -140,7 +135,17 @@ Both Go builds and the three pinned controls run concurrently on separate intern
 
 During every burst, the runner switches each Go proxy between two backends and waits for old requests to drain. An HTTP/2 client checks which backend served its request once per second. A private ACME issuer supplies 15-minute certificates. The controls use static certificates and routes.
 
-`plan.json` identifies the images and driver. `samples.jsonl` contains one resource sample per proxy at startup and after each minute. Each traffic entry includes its verified count, errors, p99 and maximum latency in microseconds. The driver skips missed ticks when a reply runs late. Compare totals with the traffic schedule before interpreting an error count. The command exits nonzero on a failed exchange, certificate check or driver failure.
+### Read a soak report
+
+Open `report.md` in the printed directory under `bench/results/`. To pick a directory, pass `--output` with a new path. `plan.json` identifies the images and driver. `samples.jsonl` contains one resource sample per proxy at startup and after each minute. Each traffic entry includes its verified count, errors, p99 and maximum latency in microseconds.
+
+The runner checks every minute for missing traffic, the expected backend, live certificate expiry and out-of-memory kills. Failed checks, exchange errors, an incomplete run or a failed driver result in a nonzero exit. A late response may cause the driver to skip a tick. The report shows verified exchanges as a percentage of scheduled exchanges so those delays remain visible.
+
+To inspect a run in progress, pass its directory to the report reader. The preview only includes minutes that all five proxies have completed. It returns a nonzero status until the full run passes. Omit `--progress` to replay a complete run, including a saved `samples.jsonl.gz` archive.
+
+```sh
+python3 bench/soak_report.py bench/results/four-hours --progress
+```
 
 ## Profile the Go proxy
 
@@ -314,7 +319,7 @@ When updating the comparison, select complete, verified runs in [readme.py](read
 |---|---|
 | [run](run) | Parses flags, builds the driver, packages the native image, and transfers files over SSH. |
 | [worker.py](worker.py) | Runs containers and collects Linux cgroup metrics. |
-| [soak.py](soak.py) and [soak.go](soak.go) | Exercise live routes, short-lived certificates and sustained traffic in private networks. |
+| [soak.py](soak.py), [soak.go](soak.go) and [soak_report.py](soak_report.py) | Exercise and verify live route changes, short-lived certificates and sustained traffic in private networks. |
 | [readme.py](readme.py) and [charts.py](charts.py) | Draw the README charts and tables from the same measurements as the reports. |
 | [driver.go](driver.go) and [fixture.go](fixture.go) | Generate load, serve known responses, and verify payloads. |
 | [proxies.py](proxies.py) | Pins Traefik and Caddy, defines their routes, and selects the supported workloads. |

@@ -112,12 +112,8 @@ class Soak(unittest.TestCase):
 
     def test_failures_remain_visible_after_recovery(self):
         for fault in ("certificate", "exchange"):
-            with (
-                self.subTest(fault=fault),
-                self.assertRaises(SystemExit) as exit_status,
-            ):
+            with self.subTest(fault=fault):
                 self.exercise(fault, 2)
-            self.assertEqual(exit_status.exception.code, 1)
             records = (self.output / "samples.jsonl").read_text().splitlines()
             self.assertEqual(len(records), 15)
             self.assertIn(
@@ -209,3 +205,85 @@ class Soak(unittest.TestCase):
     def test_signal_unwinds_cleanup_stack(self):
         with self.assertRaises(InterruptedError):
             soak.interrupt()
+
+    def test_build_only_missing_inputs(self):
+        args = argparse.Namespace(native=None, pooled="existing", driver=None)
+        with (
+            patch.object(subprocess, "run") as compile_driver,
+            patch.object(
+                subprocess, "check_output", return_value="native-id\n"
+            ) as build_image,
+        ):
+            soak.build(args, self.output)
+        self.assertEqual(compile_driver.call_args.kwargs["env"]["GOWORK"], "off")
+        self.assertEqual(compile_driver.call_args.kwargs["env"]["CGO_ENABLED"], "0")
+        self.assertEqual(args.driver, self.output / "driver")
+        self.assertEqual(build_image.call_count, 1)
+        self.assertIn("native", build_image.call_args.args[0])
+        self.assertEqual((args.native, args.pooled), ("native-id", "existing"))
+
+        args.driver = self.driver
+        with (
+            patch.object(subprocess, "run") as compile_driver,
+            patch.object(subprocess, "check_output") as build_image,
+        ):
+            soak.build(args, self.output)
+        self.assertEqual(args.driver, self.driver.resolve())
+        compile_driver.assert_not_called()
+        build_image.assert_not_called()
+
+    def test_default_run_and_report_path(self):
+        with (
+            patch.object(sys, "argv", ["soak.py"]),
+            patch.object(soak, "HERE", self.output),
+            patch.object(soak.signal, "signal"),
+            patch.object(soak.platform, "system", return_value="Linux"),
+            patch.object(Path, "is_file", return_value=True),
+            patch.object(soak, "build"),
+            patch.object(soak, "execute") as execute,
+            patch.object(soak, "finish") as finish,
+        ):
+            soak.main()
+        args, folder = execute.call_args.args
+        self.assertEqual(args.minutes, 240)
+        self.assertEqual(folder.parent, self.output / "results")
+        self.assertTrue(folder.is_dir())
+        finish.assert_called_once_with(folder)
+
+    def test_cli_refuses_an_unsuitable_host_or_existing_directory(self):
+        for system, cgroup, reason in [
+            ("Darwin", True, "Linux Docker host"),
+            ("Linux", False, "cgroup v2"),
+            ("Linux", True, "already exists"),
+        ]:
+            with (
+                self.subTest(system=system, cgroup=cgroup),
+                patch.object(soak.platform, "system", return_value=system),
+                patch.object(Path, "is_file", return_value=cgroup),
+                patch.object(sys, "argv", ["soak.py", "--output", str(self.output)]),
+                contextlib.redirect_stderr(io.StringIO()) as errors,
+                self.assertRaises(SystemExit) as exit_status,
+            ):
+                soak.main()
+            self.assertEqual(exit_status.exception.code, 2)
+            self.assertIn(reason, errors.getvalue())
+
+    def test_build_failures_stop_before_startup(self):
+        for error in (
+            subprocess.CalledProcessError(1, "docker", stderr="build failed"),
+            OSError("failed"),
+        ):
+            with (
+                self.subTest(error=error),
+                patch.object(
+                    sys, "argv", ["soak.py", "--output", str(self.output / "run")]
+                ),
+                patch.object(soak.signal, "signal"),
+                patch.object(soak.platform, "system", return_value="Linux"),
+                patch.object(Path, "is_file", return_value=True),
+                patch.object(soak, "build", side_effect=error),
+                patch.object(soak, "execute") as execute,
+                self.assertRaisesRegex(SystemExit, "failed"),
+            ):
+                soak.main()
+            execute.assert_not_called()
