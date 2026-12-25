@@ -20,7 +20,7 @@ The [pooled Go build](#pooled-http11) served **449,360 HTTP redirects per second
 | Image | Where to get it | Traffic |
 |---|---|---|
 | NGINX with the Go management CLI | [v0.1.0 release](https://github.com/goforj/ingress/releases/tag/v0.1.0) or the default Docker build | HTTP, HTTPS, WebSockets |
-| Native Go | Build the `native` preview from this checkout | HTTP, HTTPS, WebSockets, TCP, UDP |
+| Native Go | Build the `native` target or use the [GoForj CLI preview](#deploy-with-goforj) | HTTP, HTTPS, WebSockets, TCP, UDP |
 | Native Go with pooled HTTP/1.1 | Build the `pooled` preview from this checkout | Same protocols as native Go, with [HTTP/1.1 limits](#pooled-http11) |
 
 The next section uses the released image. If you want to test without a public domain, start with the [private smoke tests](#test-from-source).
@@ -131,13 +131,24 @@ The pooled image reuses buffers and upstream connections. It accepts GET, HEAD, 
 
 ### Deploy with GoForj
 
-On the GoForj Compose deployment branch, run this from your project checkout for the first deployment. The trusted image must already exist on the remote Docker host. Set `FORJ_INGRESS_IMAGE=forj-ingress:go` to select the standard Go build.
+With the [GoForj Compose preview](https://github.com/goforj/goforj/pull/453), run this from your project checkout to serve HTTPS on a fresh Docker host.
 
 ```sh
-FORJ_INGRESS_IMAGE=forj-ingress:pooled forj deploy --host deploy@shop.example.com --domain shop.example.com
+forj deploy --host deploy@shop.example.com --domain shop.example.com --ingress native
+forj deploy:status
 ```
 
-The CLI uses the local image in place of the verified release archive and reuses the existing proxy on subsequent deployments. Changing the variable leaves an existing managed proxy in place.
+The CLI verifies the pinned source and builds the standard Go image on the host. Run `forj deploy` to reuse the proxy. Other projects can use `--domain` on the same host. Selecting `native` never replaces an existing NGINX or Caddy proxy.
+
+Without `--ingress native`, the first managed HTTPS deployment installs the v0.1.0 NGINX release. To supply your own trusted Go image on a fresh host, set `FORJ_INGRESS_IMAGE` to an image already on that host, such as `forj-ingress:pooled`. This bypasses the verified build.
+
+If your app also listens on port 7000, publish TCP and UDP on port 9000 with a separate project proxy.
+
+```sh
+forj deploy --publish 9000:7000/tcp --publish 9000:7000/udp
+```
+
+The ports bind to all IPv4 interfaces by default. Run `forj deploy --publish none` to close them while keeping HTTPS. Use `forj deploy:unroute` to withdraw only HTTPS.
 
 ## Forward TCP and UDP
 
