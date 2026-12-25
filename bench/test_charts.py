@@ -79,6 +79,53 @@ class Charts(unittest.TestCase):
                 self.assertEqual(len(labels), 3)
                 self.assertEqual(len({t.attrib["y"] for t in labels}), 3)
 
+    def test_rate_tables_match_the_copyable_values(self):
+        section, tables = readme.snapshot(*readme.confirmations())
+        for name, heading, count in (
+            ("requests", "Requests/s", 2),
+            ("redirects", "Redirects/s", 3),
+            ("workloads", "Operations/s", 10),
+        ):
+            with self.subTest(table=name):
+                self.assertIn(f"(docs/images/{name}.svg)", section)
+                data = section.split(f"| {heading} |", 1)[1].splitlines()[2 : 2 + count]
+                svg = ElementTree.fromstring(tables[readme.IMAGES / f"{name}.svg"])
+                self.assertEqual(svg.attrib["role"], "img")
+                groups = svg.findall("{*}g")
+                self.assertEqual(len(groups), (count + 1) * len(NAMES))
+                self.assertEqual(
+                    [item.findtext("{*}text") for item in groups[:4]],
+                    list(NAMES.values()),
+                )
+                for i, line in enumerate(data, 1):
+                    values = [s.strip() for s in line.split("|")[2:-1]]
+                    row = groups[4 * i : 4 * i + 4]
+                    self.assertEqual(
+                        [item.attrib["class"] for item in row], list(NAMES)
+                    )
+                    self.assertEqual([item.findtext("{*}text") for item in row], values)
+                    for key, value in zip(NAMES.values(), values, strict=True):
+                        self.assertIn(f"{key} {value}", svg.findtext("{*}desc"))
+
+    def test_rate_table_highlights_ties_and_preserves_failed_cells(self):
+        svg = charts.rate_table(
+            "A & B",
+            "Ops/s",
+            ["API", "UDP", "TCP"],
+            [
+                ["999", "1,000", "1,000", "FAIL"],
+                ["FAIL", "N/A", "0", "1"],
+                ["N/A", "FAIL", "N/A", "FAIL"],
+            ],
+        )
+        root = ElementTree.fromstring(svg)
+        self.assertEqual(root.findtext("{*}title"), "A & B")
+        best = root.findall(".//{*}text[@class='best']")
+        self.assertEqual([v.text for v in best], ["1,000", "1,000", "1"])
+        for labels, rows in ((["A", "B"], [["1"] * 4]), (["A"], [["1"] * 3])):
+            with self.subTest(labels=labels), self.assertRaises(ValueError):
+                charts.rate_table("Rates", "Ops/s", labels, rows)
+
     def test_missing_failed_and_zero_samples(self):
         _, groups, _ = readme.confirmations()
         with self.assertRaisesRegex(ValueError, "Unverified"):

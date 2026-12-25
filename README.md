@@ -190,12 +190,9 @@ Rates, p99 latency and CPU time are medians across trials. Peak memory is the hi
 
 ### Mixed API and persistent HTTPS
 
-The mixed API test cycled through two GETs, a 4 KiB POST and a request for a missing resource. The HTTPS test fetched 1 KiB responses over persistent TLS 1.3 connections. Both used HTTP/1.1. The [two 5-second trials](bench/records/tls-api-stable/report.md) ran in opposite proxy orders.
+The mixed API test used 128 clients cycling through two GETs, a 4 KiB POST and a request for a missing resource. The HTTPS test used 512 clients fetching 1 KiB responses over persistent TLS 1.3 connections. Both used HTTP/1.1. The [two 5-second trials](bench/records/tls-api-stable/report.md) ran in opposite proxy orders.
 
-| Requests/s | GoForj | Traefik | Caddy | NGINX |
-|---|---:|---:|---:|---:|
-| Mixed API, 128 clients | 141,712 | 58,028 | 42,195 | 137,956 |
-| HTTPS, 512 clients | 114,310 | 49,847 | 37,941 | 114,710 |
+![Requests per second for mixed API and persistent HTTPS. The fastest rate in each row is bold.](docs/images/requests.svg)
 
 With 128 API clients, GoForj served the most requests per second and used the least CPU time per request. NGINX had the lowest p99 latency and peak memory.
 
@@ -205,7 +202,12 @@ With 128 API clients, GoForj served the most requests per second and used the le
 </picture>
 
 <details>
-<summary>Latency, CPU time and peak memory</summary>
+<summary>Rates, latency, CPU and peak memory</summary>
+
+| Requests/s | GoForj | Traefik | Caddy | NGINX |
+|---|---:|---:|---:|---:|
+| Mixed API, 128 clients | 141,712 | 58,028 | 42,195 | 137,956 |
+| HTTPS, 512 clients | 114,310 | 49,847 | 37,941 | 114,710 |
 
 | p99 latency (ms) | GoForj | Traefik | Caddy | NGINX |
 |---|---:|---:|---:|---:|
@@ -226,18 +228,20 @@ With 128 API clients, GoForj served the most requests per second and used the le
 
 ### HTTP redirects with the pooled listener
 
-NGINX led at four clients. GoForj led at 64 and 512. The client checked the HTTPS destination and response code for every GET. Traefik returned 301 and the other proxies returned 308.
+NGINX led at [4 clients](bench/records/redirect-4-stable/comparison.md). GoForj served the most redirects per second at [64 clients](bench/records/redirect-64-stable/comparison.md) and [512 clients](bench/records/redirect-512-stable/comparison.md).
+
+![Redirects per second with 4, 64 and 512 persistent clients. The fastest rate in each row is bold.](docs/images/redirects.svg)
+
+The [shared worker comparisons](bench/README.md#shared-redirect-workers) used two four-second trials at four clients and four eight-second trials at each higher count. The client checked the HTTPS destination and status code for every GET. Traefik returned 301 and the other proxies returned 308.
+
+<details>
+<summary>Rates, latency, CPU and peak memory</summary>
 
 | Redirects/s | GoForj | Traefik | Caddy | NGINX |
 |---|---:|---:|---:|---:|
 | [4 clients](bench/records/redirect-4-stable/comparison.md) | 227,886 | 133,122 | 138,854 | 271,614 |
 | [64 clients](bench/records/redirect-64-stable/comparison.md) | 432,723 | 147,285 | 150,422 | 412,181 |
 | [512 clients](bench/records/redirect-512-stable/comparison.md) | 449,360 | 133,623 | 151,975 | 402,276 |
-
-Select a client count to compare [shared workers](bench/README.md#shared-redirect-workers) with the earlier implementation. The four-client run used two four-second trials. The other runs used four eight-second trials each.
-
-<details>
-<summary>Latency, CPU time and peak memory</summary>
 
 | p99 latency (ms) | GoForj | Traefik | Caddy | NGINX |
 |---|---:|---:|---:|---:|
@@ -263,6 +267,13 @@ Select a client count to compare [shared workers](bench/README.md#shared-redirec
 
 This [separate run](bench/observations/runtime-sweep/report.md) used an earlier working tree with local changes. GoForj passed all ten workloads. Rates are medians of two trials. The last row counts connections that still responded after the idle interval.
 
+![Verified operations per second and idle connection counts across all ten workloads.](docs/images/workloads.svg)
+
+Stock Caddy has no raw TCP or UDP listener. Traefik had 541 UDP verification errors, so its rate is marked **FAIL**. [Raw samples](bench/observations/runtime-sweep/samples.jsonl) · [CSV](bench/observations/runtime-sweep/results.csv)
+
+<details>
+<summary>Workload sizes and all values</summary>
+
 | Operations/s | GoForj | Traefik | Caddy | NGINX |
 |---|---:|---:|---:|---:|
 | HTTPS, 1 KiB | 114,208 | 49,876 | 37,738 | 114,331 |
@@ -276,7 +287,7 @@ This [separate run](bench/observations/runtime-sweep/report.md) used an earlier 
 | UDP echoes | 235,955 | FAIL | N/A | 203,456 |
 | Idle connections (count) | 10,000 | 10,000 | N/A | 10,000 |
 
-Stock Caddy has no raw TCP or UDP listener. Traefik had 541 UDP verification errors, so its rate is marked **FAIL**. [Raw samples](bench/observations/runtime-sweep/samples.jsonl) · [CSV](bench/observations/runtime-sweep/results.csv)
+</details>
 
 <!-- benchmarks:end -->
 

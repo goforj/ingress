@@ -310,6 +310,8 @@ To share a complete run that failed verification, copy its `plan.json` and `samp
 
 Run `python3 bench/readme.py` from the repository root. It rebuilds the [benchmark tables](../README.md#benchmarks) and both desktop and phone versions of the SVG charts in `docs/images/`. The charts use the [512-client redirects](records/redirect-512-stable/report.md) and the [API and HTTPS trials](records/tls-api-stable/report.md). Each workload or metric has a linear scale from zero to its largest value. The bar lengths use unrounded measurements.
 
+The compact tables keep all four proxies visible on phones. Bold numbers mark the highest displayed count in each row, including ties. Expand the results below a table to copy the values as text.
+
 When updating the comparison, select complete, verified runs in [readme.py](readme.py). Use the same host, pooled image, workload and control images for the featured results. The [full sweep](observations/runtime-sweep/report.md) stays separate so readers can also inspect failed or unsupported cases. Run `python3 -B -m unittest discover -s bench` to check the tables and charts against the saved trials.
 
 ## Find the source

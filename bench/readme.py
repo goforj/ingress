@@ -11,23 +11,37 @@ README = ROOT.parent / "README.md"
 IMAGES = ROOT.parent / "docs" / "images"
 START = "<!-- benchmarks:start -->"
 END = "<!-- benchmarks:end -->"
+CLIENTS = (4, 64, 512)
 
 
 def row(label, cells):
     return "| " + " | ".join([label, *cells]) + " |"
 
 
+def cells(cases, field="rate"):
+    """Use the same formatted measurements in the SVG and copyable tables."""
+    return [
+        [report.cell(groups.get((mode, key)), field) for key in NAMES]
+        for _, groups, mode in cases
+    ]
+
+
 def table(heading, cases, field="rate"):
     lines = [row(heading, NAMES.values()), "|---|---:|---:|---:|---:|"]
-    for label, groups, mode in cases:
-        values = [report.cell(groups.get((mode, key)), field) for key in NAMES]
+    for (label, _, _), values in zip(cases, cells(cases, field), strict=True):
         lines.append(row(label, values))
     return "\n".join(lines)
 
 
-def details(cases):
+def details(cases, heading):
     """Keep each table in a single unit so narrow screens never split a result."""
-    lines = ["<details>", "<summary>Latency, CPU time and peak memory</summary>", ""]
+    lines = [
+        "<details>",
+        "<summary>Rates, latency, CPU and peak memory</summary>",
+        "",
+        table(heading, cases),
+        "",
+    ]
     for field, label in (
         ("p99_us", "p99 latency (ms)"),
         ("cpu_seconds", "CPU per request (µs)"),
@@ -43,7 +57,7 @@ def confirmations():
     if not base["pooled"] or base["dirty"] or not all(map(report.passed, samples)):
         raise ValueError("Use a clean, verified pooled run for the README")
     redirects = []
-    for clients in (4, 64, 512):
+    for clients in CLIENTS:
         record = f"records/redirect-{clients}-stable"
         plan, machine, rows = report.load(ROOT / record)
         if (
@@ -98,6 +112,7 @@ def figures(plan, groups, redirects):
 
 
 def snapshot(plan, groups, redirects):
+    """Pair the copyable tables with phone-sized versions of the same cells."""
     api, tls = plan["cases"]["api"], plan["cases"]["tls"]
     workloads = [
         (f"Mixed API, {api} clients", groups, "api"),
@@ -106,52 +121,73 @@ def snapshot(plan, groups, redirects):
     _, _, samples = report.load(ROOT / "observations/runtime-sweep")
     sweep = report.group(samples)
     labels = {
-        "tls": "HTTPS, 1 KiB",
-        "api": "Mixed API",
-        "upload": "Upload, 1 MiB",
-        "download": "Download, 1 MiB",
-        "events": "Event streams",
-        "churn": "Fresh TLS connections",
-        "http": "HTTP redirects",
-        "tcp": "TCP relay",
-        "udp": "UDP echoes",
-        "hold": "Idle connections (count)",
+        "tls": ("HTTPS", "HTTPS, 1 KiB"),
+        "api": ("API", "Mixed API"),
+        "upload": ("Upload", "Upload, 1 MiB"),
+        "download": ("Download", "Download, 1 MiB"),
+        "events": ("Events", "Event streams"),
+        "churn": ("Fresh TLS", "Fresh TLS connections"),
+        "http": ("Redirect", "HTTP redirects"),
+        "tcp": ("TCP", "TCP relay"),
+        "udp": ("UDP", "UDP echoes"),
+        "hold": ("Idle", "Idle connections (count)"),
     }
+    cases = [(label, sweep, mode) for mode, (_, label) in labels.items()]
     errors = report.cell(sweep["udp", "traefik"], "errors")
-    return "\n\n".join(
+    few, normal, busy = (label for label, _, _ in redirects)
+    section = "\n\n".join(
         [
             "### Mixed API and persistent HTTPS",
-            f"The mixed API test cycled through two GETs, a 4 KiB POST and a request for a missing resource. The HTTPS test fetched 1 KiB responses over persistent TLS 1.3 connections. Both used HTTP/1.1. The [two {plan['seconds']}-second trials](bench/records/tls-api-stable/report.md) ran in opposite proxy orders.",
-            table("Requests/s", workloads),
+            f"The mixed API test used {api} clients cycling through two GETs, a 4 KiB POST and a request for a missing resource. The HTTPS test used {tls} clients fetching 1 KiB responses over persistent TLS 1.3 connections. Both used HTTP/1.1. The [two {plan['seconds']}-second trials](bench/records/tls-api-stable/report.md) ran in opposite proxy orders.",
+            "![Requests per second for mixed API and persistent HTTPS. The fastest rate in each row is bold.](docs/images/requests.svg)",
             f"With {api} API clients, GoForj served the most requests per second and used the least CPU time per request. NGINX had the lowest p99 latency and peak memory.",
             """<picture>
   <source media="(max-width: 600px)" srcset="docs/images/mixed-api-compact.svg">
   <img src="docs/images/mixed-api.svg" alt="Mixed API latency, CPU time and memory for pooled GoForj, Traefik, Caddy and NGINX. The tables below give all the values.">
 </picture>""",
-            details(workloads),
+            details(workloads, "Requests/s"),
             "### HTTP redirects with the pooled listener",
-            "NGINX led at four clients. GoForj led at 64 and 512. The client checked the HTTPS destination and response code for every GET. Traefik returned 301 and the other proxies returned 308.",
-            table("Redirects/s", redirects),
-            "Select a client count to compare [shared workers](bench/README.md#shared-redirect-workers) with the earlier implementation. The four-client run used two four-second trials. The other runs used four eight-second trials each.",
-            details(redirects),
+            f"NGINX led at {few}. GoForj served the most redirects per second at {normal} and {busy}.",
+            "![Redirects per second with 4, 64 and 512 persistent clients. The fastest rate in each row is bold.](docs/images/redirects.svg)",
+            "The [shared worker comparisons](bench/README.md#shared-redirect-workers) used two four-second trials at four clients and four eight-second trials at each higher count. The client checked the HTTPS destination and status code for every GET. Traefik returned 301 and the other proxies returned 308.",
+            details(redirects, "Redirects/s"),
             "### Complete workload sweep",
             "This [separate run](bench/observations/runtime-sweep/report.md) used an earlier working tree with local changes. GoForj passed all ten workloads. Rates are medians of two trials. The last row counts connections that still responded after the idle interval.",
-            table(
-                "Operations/s", [(label, sweep, mode) for mode, label in labels.items()]
-            ),
+            "![Verified operations per second and idle connection counts across all ten workloads.](docs/images/workloads.svg)",
             f"Stock Caddy has no raw TCP or UDP listener. Traefik had {errors} UDP verification errors, so its rate is marked **FAIL**. [Raw samples](bench/observations/runtime-sweep/samples.jsonl) · [CSV](bench/observations/runtime-sweep/results.csv)",
+            "<details>\n<summary>Workload sizes and all values</summary>\n\n"
+            + table("Operations/s", cases)
+            + "\n\n</details>",
         ]
     )
+    return section, {
+        IMAGES / "requests.svg": charts.rate_table(
+            "Requests per second", "Req/s", ["API", "HTTPS"], cells(workloads)
+        ),
+        IMAGES / "redirects.svg": charts.rate_table(
+            "HTTP redirects per second by client count",
+            "Clients",
+            list(map(str, CLIENTS)),
+            cells(redirects),
+        ),
+        IMAGES / "workloads.svg": charts.rate_table(
+            "Operations per second and idle connection counts",
+            "Ops/s",
+            [short for short, _ in labels.values()],
+            cells(cases),
+        ),
+    }
 
 
 def artifacts():
     plan, groups, redirects = confirmations()
     before, rest = README.read_text().split(START)
     _, after = rest.split(END)
-    section = snapshot(plan, groups, redirects)
+    section, tables = snapshot(plan, groups, redirects)
     return {
         README: before + START + "\n\n" + section + "\n\n" + END + after,
         **figures(plan, groups, redirects),
+        **tables,
     }
 
 
