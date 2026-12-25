@@ -1,6 +1,4 @@
-<h1 align="center">
-  <img src="docs/images/ingress.svg" width="100%" alt="GoForj Ingress">
-</h1>
+<h1 id="goforj-ingress" align="center"><img src="docs/images/ingress.svg" width="100%" alt="GoForj Ingress"></h1>
 
 **GoForj Ingress** routes HTTPS and WebSocket traffic to apps that share a Docker host. Connect the proxy to each app's private network and register a hostname. Ingress issues and renews certificates without access to the Docker socket. Your apps can use any framework.
 
@@ -284,6 +282,8 @@ Replace `docker@lab` with your [Linux Docker host](bench/README.md#set-up-the-la
 ./bench/run --host docker@lab --pooled --cases http --clients 512 --seconds 8 --repeat 4
 ./bench/run --host docker@lab --pooled --cases tls api --seconds 5 --repeat 2
 ```
+
+To exercise route changes and certificate renewal over several hours, run the [mixed traffic soak test](bench/README.md#run-a-soak-test).
 
 ### 2,000 active HTTPS clients
 

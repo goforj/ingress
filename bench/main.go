@@ -38,7 +38,11 @@ func main() {
 		serveProxy()
 	case "client":
 		runClient()
+	case "soak-backend":
+		serveSoakBackend()
+	case "soak":
+		runSoak()
 	default:
-		log.Fatal("expected backend, proxy or client")
+		log.Fatal("expected backend, proxy, client, soak-backend or soak")
 	}
 }
