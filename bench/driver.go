@@ -60,6 +60,25 @@ type client struct {
 	buf     []byte
 }
 
+// disconnect retires the current socket so only the next scheduled request dials again.
+func (c *client) disconnect() {
+	if c.conn != nil {
+		c.conn.Close()
+		c.conn = nil
+	}
+}
+
+// resume requires idle trials to finish on the socket they opened during warmup.
+func (c *client) resume(hold bool, dial func(*client) error) error {
+	if c.conn != nil {
+		return nil
+	}
+	if hold {
+		return fmt.Errorf("idle connection closed during warmup")
+	}
+	return dial(c)
+}
+
 // datagram rejects delayed replies and cross-client mixups.
 func (c *client) datagram() error {
 	c.seq++
@@ -98,6 +117,9 @@ func (c *client) exchange(q request, mode string) (time.Duration, error) {
 	res, err := http.ReadResponse(c.reader, nil)
 	if err != nil {
 		return 0, err
+	}
+	if res.Close {
+		defer c.disconnect()
 	}
 	defer res.Body.Close()
 	if mode == "redirect" || mode == "redirect301" {
@@ -239,7 +261,7 @@ func runClient() {
 					log.Fatal(err)
 				}
 				if mode == "churn" {
-					c.conn.Close()
+					c.disconnect()
 				}
 			}
 		})
@@ -284,15 +306,13 @@ func runClient() {
 					}
 				}
 				t := time.Now()
-				if mode == "churn" {
-					if err := dial(c); err != nil {
-						failed.Add(1)
-						return
-					}
+				if err := c.resume(hold, dial); err != nil {
+					failed.Add(1)
+					return
 				}
 				early, err := c.exchange(work[(i+j)%len(work)], mode)
 				if mode == "churn" {
-					c.conn.Close()
+					c.disconnect()
 				}
 				if err != nil {
 					failed.Add(1)

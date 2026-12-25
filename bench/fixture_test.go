@@ -88,6 +88,63 @@ func TestDriverRejectsBadReplies(t *testing.T) {
 	}
 }
 
+// TestDriverConnectionLifetime distinguishes a requested reconnect from a failed exchange.
+func TestDriverConnectionLifetime(t *testing.T) {
+	for _, tc := range []struct {
+		name, mode, reply string
+		reuse, valid      bool
+	}{
+		{"keep alive", "api", "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n01", true, true},
+		{"close", "api", "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: 2\r\n\r\n01", false, true},
+		{"close delimited", "api", "HTTP/1.0 200 OK\r\n\r\n01", false, true},
+		{"redirect", "redirect", "HTTP/1.1 308 Redirect\r\nConnection: close\r\nLocation: https://fixture.test/\r\nContent-Length: 0\r\n\r\n", false, true},
+		{"truncated", "api", "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: 2\r\n\r\n0", false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			left, right := net.Pipe()
+			defer left.Close()
+			go func() {
+				defer right.Close()
+				io.ReadFull(right, make([]byte, len(get.header)))
+				io.WriteString(right, tc.reply)
+			}()
+			c := client{conn: left, reader: bufio.NewReader(left), buf: make([]byte, 2048)}
+			req := get
+			req.want = payload[:2]
+			_, err := c.exchange(req, tc.mode)
+			if (err == nil) != tc.valid || (c.conn != nil) != tc.reuse {
+				t.Fatalf("reuse=%t, error=%v", c.conn != nil, err)
+			}
+		})
+	}
+}
+
+// TestDriverResume keeps reconnects outside completed requests and preserves idle trials.
+func TestDriverResume(t *testing.T) {
+	var c client
+	calls := 0
+	dial := func(c *client) error {
+		calls++
+		left, right := net.Pipe()
+		t.Cleanup(func() { right.Close() })
+		c.conn = left
+		return nil
+	}
+	defer c.disconnect()
+	if err := c.resume(true, dial); err == nil || calls != 0 {
+		t.Fatal("reconnected an idle client")
+	}
+	for _, hold := range []bool{false, false, true} {
+		if err := c.resume(hold, dial); err != nil || calls != 1 {
+			t.Fatalf("hold=%v: dialed %d times, err=%v", hold, calls, err)
+		}
+	}
+	c.disconnect()
+	if err := c.resume(false, func(*client) error { return io.EOF }); err != io.EOF {
+		t.Fatalf("lost dial failure: %v", err)
+	}
+}
+
 // TestLatencyBuckets checks nearest-rank rounding and the overflow bucket.
 func TestLatencyBuckets(t *testing.T) {
 	var h histogram

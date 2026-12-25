@@ -46,6 +46,8 @@ The stock Caddy image has no raw TCP or UDP module. Those cells show `N/A`. HTTP
 
 ## Compare a change
 
+A live comparison requires the same load driver on both sides. The current driver honors HTTP responses that signal the end of a connection. Records from earlier drivers still replay offline. Take a fresh baseline before testing a code change.
+
 Start from a clean checkout. This example measures the pooled Go image with persistent HTTPS requests and mixed API calls. Pick a new record name for each baseline.
 
 ```sh
@@ -133,6 +135,8 @@ Both Go builds and the three pinned controls run concurrently on separate intern
 | Raw TCP and UDP | 5 exchanges per second each, except on stock Caddy |
 | HTTPS burst | 16 additional clients at 20 requests per second each for ten seconds every five minutes |
 
+When an HTTP response signals that the connection will close, the client checks the whole reply and opens a new socket for the next request. A truncated reply or unexpected disconnect still counts as an error. The client never retries a failed exchange.
+
 During every burst, the runner switches each Go proxy between two backends and waits for old requests to drain. An HTTP/2 client checks which backend served its request once per second. A private ACME issuer supplies 15-minute certificates. The controls use static certificates and routes.
 
 ### Read a soak report
@@ -185,7 +189,7 @@ The [512-client snapshot](records/redirect-512-heap/report.md#go-memory-snapshot
 
 The [shared-worker snapshot](records/redirect-runtime-heap/report.md#go-memory-snapshot) measured 1.81 MiB of live heap objects and 1.00 MiB of Go stacks at the same concurrency. Its four-proxy comparison includes the original snapshot. Both include profiling overhead.
 
-The forced collection and profiling work affect timing, allocations and peak memory. Use an unprofiled run to compare proxies. Named records keep the memory totals and omit both binary profiles. To capture fresh profiles with the recorded settings, run `./bench/run --host docker@lab --compare bench/records/redirect-512-heap`. CPU profiles from before the probe changed still replay offline. Record a new baseline for live CPU comparisons when the workload digest changes.
+The forced collection and profiling work affect timing, allocations and peak memory. Use an unprofiled run to compare proxies. Named records keep the memory totals and omit both binary profiles. The command above uses the same client count, duration and trial count as the saved profiles.
 
 ### Shared redirect workers
 
@@ -195,17 +199,18 @@ Workers start after their first socket arrives and park through Go's network pol
 
 Split requests, pipelining, request bodies, unknown hosts and certificate challenges move to the full server with their original bytes. A blocked response writer finishes independently before the socket returns to a worker. Shutdown waits for those writes and for active requests delegated to the full server.
 
-The [64-client comparison](records/redirect-64-stable/comparison.md) and [512-client comparison](records/redirect-512-stable/comparison.md) each used four eight-second trials. The clean baselines ran on the same host. A [four-client check](records/redirect-4-stable/comparison.md) used two four-second trials against the earlier writer-reuse baseline. All three confirmations used committed source with a clean working tree. The README includes throughput, p99 and peak memory for all four proxies side by side. To repeat either comparison with a clean baseline, use its record.
+The [64-client comparison](records/redirect-64-stable/comparison.md) and [512-client comparison](records/redirect-512-stable/comparison.md) each used four eight-second trials. The clean baselines ran on the same host. A [four-client check](records/redirect-4-stable/comparison.md) used two four-second trials against the earlier writer-reuse baseline. All three confirmations used committed source with a clean working tree. The README includes throughput, p99 and peak memory for all four proxies side by side. To measure the same two busy cases with the current driver, run both client counts.
 
 ```sh
-./bench/run --host docker@lab --compare bench/records/redirect-64-clean
-./bench/run --host docker@lab --compare bench/records/redirect-512-clean
+for clients in 64 512; do
+    ./bench/run --host docker@lab --pooled --cases http --clients "$clients" --seconds 8 --repeat 4
+done
 ```
 
 Also test persistent HTTPS and mixed API requests while the cleartext listener is idle. The [clean-source confirmation](records/tls-api-stable/comparison.md) retains the original throughput. NGINX still has lower p99 latency and peak memory in these two workloads.
 
 ```sh
-./bench/run --host docker@lab --compare bench/records/tls-api-original-clean
+./bench/run --host docker@lab --pooled --cases tls api --seconds 5 --repeat 2
 ```
 
 Other operating systems use the full pooled server for every redirect. The standard Go image and default NGINX image keep their existing HTTP listeners.
@@ -222,13 +227,7 @@ Before the shared workers, the pooled listener recycled its response writer befo
 | 64 | [Baseline](records/redirect-64-guarded/report.md) | [Comparison](records/redirect-64-writer/comparison.md) | [Comparison](records/redirect-64-recycle/comparison.md) |
 | 512 | [Baseline](records/redirect-512-guarded/report.md) | [Comparison](records/redirect-512-writer/comparison.md) | [Comparison](records/redirect-512-recycle/comparison.md) |
 
-To repeat the buffer comparison, use the baseline that already includes the scheduling change.
-
-```sh
-for clients in 4 64 512; do
-    ./bench/run --host docker@lab --compare "bench/records/redirect-$clients-guarded"
-done
-```
+Use the [comparison workflow](#compare-a-change) to test a buffer change. The original runs used two trials, each lasting four seconds at 4 and 512 clients and six seconds at 64 clients.
 
 Two further experiments at 512 clients kept the same request header limit. Neither ships in the listener.
 
@@ -239,13 +238,7 @@ Two further experiments at 512 clients kept the same request header limit. Neith
 
 The full pooled server yields when its number of open connections exceeds twice the value of `GOMAXPROCS` at startup. This includes its idle connections. On Linux, this applies to delegated connections. Shared redirect workers use readiness events instead.
 
-The [4-client](records/redirect-4-yield/comparison.md), [64-client](records/redirect-64-yield/comparison.md) and [512-client](records/redirect-512-yield/comparison.md) experiments yielded after every response. That cost 7.4% throughput at four clients. To compare the current listener against the version before both scheduling and buffer changes, use the earlier baseline.
-
-```sh
-for clients in 4 64 512; do
-    ./bench/run --host docker@lab --compare "bench/records/redirect-$clients-before"
-done
-```
+The [4-client](records/redirect-4-yield/comparison.md), [64-client](records/redirect-64-yield/comparison.md) and [512-client](records/redirect-512-yield/comparison.md) experiments yielded after every response. That cost 7.4% throughput at four clients. The linked reports include the baseline from before the scheduling and buffer changes.
 
 The [guarded listener profile](records/redirect-guarded-profile/comparison.md) and [unconditional yield profile](records/redirect-yield-profile/comparison.md) show what changed when the pooled listener yielded between requests. With 64 persistent clients, Linux counted 2.00 reads per redirect before the change and 1.01 after it. Writes held at 1.00 and neither run triggered garbage collection. The Linux counters omit some socket operations. Reproduce the profile with the same client count and duration.
 

@@ -124,13 +124,7 @@ func soakExchange(c *client, mode, ip string, conf *tls.Config, step int) error 
 // than building a queue that would overload a shared machine on recovery.
 func soakStream(ctx context.Context, mode string, period time.Duration, id int, ip string, conf *tls.Config, out chan<- soakSample) {
 	c := client{id: uint64(id), reader: bufio.NewReader(nil), buf: make([]byte, 2048)}
-	closeSocket := func() {
-		if c.conn != nil {
-			c.conn.Close()
-			c.conn = nil
-		}
-	}
-	defer closeSocket()
+	defer c.disconnect()
 	ticker := time.NewTicker(period)
 	defer ticker.Stop()
 	for i := id; ; i++ {
@@ -142,7 +136,7 @@ func soakStream(ctx context.Context, mode string, period time.Duration, id int, 
 			err := soakExchange(&c, mode, ip, conf, i)
 			out <- soakSample{mode, time.Since(start), err}
 			if err != nil || mode == "fresh" {
-				closeSocket()
+				c.disconnect()
 			}
 		}
 	}
