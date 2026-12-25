@@ -197,6 +197,21 @@ The [shared-worker snapshot](records/redirect-runtime-heap/report.md#go-memory-s
 
 The forced collection and profiling work affect timing, allocations and peak memory. Use an unprofiled run to compare proxies. Named records keep the memory totals and omit both binary profiles. The command above uses the same client count, duration and trial count as the saved profiles.
 
+### Profile persistent TLS locally
+
+Collect CPU and live heap profiles without Docker from the repository root. The proxy runs in a separate process with two Go processors. Its profiles exclude the backend and client. Every persistent TLS 1.3 client checks the status and full 1 KiB response before profiling starts.
+
+```sh
+profile_dir=$(mktemp -d)
+GOWORK=off go test -run '^TestNativeCapacityProfile$' -v . -args -capacity-output "$profile_dir/native" -capacity-clients 8 -capacity-duration 1s
+GOWORK="$PWD/pooled.work" go test -tags pooled -overlay=pooled/overlay.json -run '^TestNativeCapacityProfile$' -v . -args -capacity-output "$profile_dir/pooled" -capacity-clients 8 -capacity-duration 1s
+go tool pprof -top -inuse_space "$profile_dir/pooled/heap.pprof"
+```
+
+Each empty output directory receives `cpu.pprof`, `heap.pprof` and `result.json`. The JSON includes live heap and stack bytes, verified replies, source revision, dirty state and toolchain. Use `-capacity-clients 512` or `2000` and `-capacity-duration 6s` to repeat the capacity diagnostics. `-capacity-procs` changes the proxy's processor count.
+
+The snapshot forces a garbage collection and includes profiling and test-process overhead. These local diagnostics do not compare proxies. Instrumentation stays in test files, so production images remain unprofiled.
+
 ### Shared redirect workers
 
 On Linux, the pooled image uses the full fasthttp server for up to two open connections per Go processor. Additional connections share a parser and response buffers per worker for complete GET redirects to registered hosts. The worker parses each request with fasthttp and uses the same redirect handler as the full server. Each request checks the current route table. The configured header capacity, connection limit, read timeout and idle timeout still apply.
