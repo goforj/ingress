@@ -23,7 +23,7 @@ The [pooled Go build](#pooled-http11) served **449,360 HTTP redirects per second
 | Native Go | Build the `native` target or use the [GoForj CLI preview](#deploy-with-goforj) | HTTP, HTTPS, WebSockets, TCP, UDP |
 | Native Go with pooled HTTP/1.1 | Build the `pooled` preview from this checkout | Same protocols as native Go, with [HTTP/1.1 limits](#pooled-http11) |
 
-The next section uses the released image. If you want to test without a public domain, start with the [private smoke tests](#test-from-source).
+The charts above use the pooled build. `forj deploy --ingress native` builds the standard Go image. [Compare both Go images](bench/README.md#compare-the-two-go-images) or [test without a public domain](#test-from-source).
 
 ## Serve an app
 

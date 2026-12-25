@@ -62,6 +62,28 @@ A passing run writes `bench/records/my-lab/report.md`. Change the Go proxy, then
 
 Open `bench/records/my-change/comparison.md`. The first five tables compare all four proxies. The trial medians show how each proxy changed against its own baseline. Look for changes in the other proxies before attributing a difference to GoForj.
 
+### Compare the two Go images
+
+`forj deploy --ingress native` builds the standard Go image. The [pooled image](../README.md#pooled-http11) reuses buffers and connections for HTTP/1.1. Check its method and connection limits before choosing it.
+
+These are median verified requests per second across four seven-second trials per proxy. Both runs used the same Linux host, two CPUs per proxy and the same load generator. Low-rate soak tests ran in the background. Every response passed verification.
+
+| Workload | GoForj | Traefik | Caddy | NGINX |
+|---|---:|---:|---:|---:|
+| HTTPS, standard | 54,992 | 47,899 | 36,746 | 106,098 |
+| HTTPS, pooled | 106,605 | 47,957 | 36,529 | 104,769 |
+| Mixed API, standard | 61,134 | 54,797 | 39,792 | 124,561 |
+| Mixed API, pooled | 128,583 | 54,432 | 39,751 | 125,047 |
+
+With 512 HTTPS clients and 128 mixed API clients, pooling roughly doubled GoForj throughput. NGINX used less peak memory on both workloads and had lower mixed API p99 latency. See the [standard run](records/native-idle-128/report.md) and [pooled comparison](records/pooled-vs-native/comparison.md) for latency, CPU time and memory.
+
+To repeat both runs on your host, keep the checkout unchanged between commands.
+
+```sh
+./bench/run --host docker@lab --native --cases tls api --seconds 7 --repeat 4 --record standard
+./bench/run --host docker@lab --pooled --compare bench/records/standard --record pooled
+```
+
 ## Choose a workload
 
 | Option for a new run | Go proxy under test | Use it for |
