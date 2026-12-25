@@ -2,7 +2,7 @@
 
 Compare GoForj Ingress, Traefik, Caddy, and NGINX side by side. Every new run prints the same four columns in the terminal and saves them in Markdown. The tables show verified throughput, errors, p99 latency, peak memory, and CPU time per verified operation.
 
-[Full workload sweep](observations/runtime-sweep/report.md) · [Verify a checkout](#verify-a-checkout) · [Compare a change](#compare-a-change) · [Workloads](#choose-a-workload) · [Profiling](#profile-the-go-proxy) · [Saved results](#keep-or-replay-a-run)
+[Full workload sweep](observations/pooled-sweep-486fcca/report.md) · [Verify a checkout](#verify-a-checkout) · [Compare a change](#compare-a-change) · [Workloads](#choose-a-workload) · [Profiling](#profile-the-go-proxy) · [Saved results](#keep-or-replay-a-run)
 
 For a short comparison of persistent HTTPS and mixed API requests, replace `docker@lab` with your [Linux Docker host](#set-up-the-lab). Run this from the repository root.
 
@@ -64,7 +64,7 @@ Open `bench/records/my-change/comparison.md`. The first five tables compare all 
 
 ### Compare the two Go images
 
-`forj deploy --ingress native` builds the standard Go image. The [pooled image](../README.md#pooled-http11) reuses buffers and connections for HTTP/1.1. Check its method and connection limits before choosing it.
+The [GoForj CLI preview](https://github.com/goforj/goforj/pull/453) builds the standard image with `--ingress native` and the [pooled HTTP/1.1 image](../README.md#pooled-http11) with `--ingress pooled`. Check the pooled method and connection limits before choosing it. Both image IDs from the CLI on Linux amd64 matched the IDs in the [standard](records/native-idle-128/plan.json) and [pooled](records/pooled-vs-native/plan.json) benchmark plans.
 
 These are median verified requests per second across four seven-second trials per proxy. Both runs used the same Linux host, two CPUs per proxy and the same load generator. Low-rate soak tests ran in the background. Every response passed verification.
 
@@ -357,7 +357,7 @@ Use `./bench/verify` to catch missing inputs or stale reports before committing.
 
 The [four-proxy report](observations/four-proxy/report.md) includes all trials, including failed UDP verification. The runner preserves measured rates in the detailed table but marks failed cells in the summary. You can replay the report with Python alone. Expect exit code 1 because the run contains errors.
 
-The [latest complete workload sweep](observations/runtime-sweep/report.md) verified all GoForj operations across both trials. Traefik's UDP control had 541 errors, so the complete run remains an observation rather than a passing baseline. The README keeps all four proxies visible, including that failure.
+The [ten-workload sweep](observations/pooled-sweep-486fcca/report.md) ran on Linux amd64 while two low-rate soak tests were active. The driver checked all 148 trials across the four proxies. GoForj passed all 40 of its trials. With 256 UDP clients, the driver verified 5,371,596 replies through Traefik and recorded 1,373 errors. The summary marks the UDP rate **FAIL** and the [CSV](observations/pooled-sweep-486fcca/results.csv) keeps every measurement. The [earlier sweep](observations/runtime-sweep/report.md) remains available for comparison.
 
 ```sh
 ./bench/run --report bench/observations/four-proxy
@@ -371,7 +371,7 @@ Run `python3 bench/readme.py` from the repository root. It rebuilds the [benchma
 
 The compact tables keep all four proxies visible on phones. Bold numbers mark the highest displayed count in each row, including ties. Expand the results below a table to copy the values as text.
 
-When updating the comparison, select complete, verified runs in [readme.py](readme.py). Use the same host, pooled image, workload and control images for the featured results. The [full sweep](observations/runtime-sweep/report.md) stays separate so readers can also inspect failed or unsupported cases. Run `python3 -B -m unittest discover -s bench` to check the tables and charts against the saved trials.
+When updating the comparison, select complete, verified runs in [readme.py](readme.py). Use the same host, pooled image, workload and control images for the featured results. The [full sweep](observations/pooled-sweep-486fcca/report.md) stays separate so readers can also inspect failed or unsupported cases. Run `python3 -B -m unittest discover -s bench` to check the tables and charts against the saved trials.
 
 ## Find the source
 

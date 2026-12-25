@@ -12,6 +12,7 @@ IMAGES = ROOT.parent / "docs" / "images"
 START = "<!-- benchmarks:start -->"
 END = "<!-- benchmarks:end -->"
 CLIENTS = (4, 64, 512)
+SWEEP = "observations/pooled-sweep-486fcca"
 
 
 def row(label, cells):
@@ -118,7 +119,7 @@ def snapshot(plan, groups, redirects):
         (f"Mixed API, {api} clients", groups, "api"),
         (f"HTTPS, {tls} clients", groups, "tls"),
     ]
-    _, _, samples = report.load(ROOT / "observations/runtime-sweep")
+    full, _, samples = report.load(ROOT / SWEEP)
     sweep = report.group(samples)
     labels = {
         "tls": ("HTTPS", "HTTPS, 1 KiB"),
@@ -132,8 +133,16 @@ def snapshot(plan, groups, redirects):
         "udp": ("UDP", "UDP echoes"),
         "hold": ("Idle", "Idle connections (count)"),
     }
+    if (
+        full["schema"] != 2
+        or full["dirty"]
+        or not full.get("pooled")
+        or full["cases"].keys() != labels.keys()
+    ):
+        raise ValueError("Select a clean pooled sweep with all ten workloads")
     cases = [(label, sweep, mode) for mode, (_, label) in labels.items()]
-    errors = report.cell(sweep["udp", "traefik"], "errors")
+    verified = sum(all(map(report.passed, sweep[key, "go"])) for key in labels)
+    source = full["commit"]
     few, normal, busy = (label for label, _, _ in redirects)
     section = "\n\n".join(
         [
@@ -152,9 +161,9 @@ def snapshot(plan, groups, redirects):
             "The [shared worker comparisons](bench/README.md#shared-redirect-workers) used two four-second trials at four clients and four eight-second trials at each higher count. The client checked the HTTPS destination and status code for every GET. Traefik returned 301 and the other proxies returned 308.",
             details(redirects, "Redirects/s"),
             "### Complete workload sweep",
-            "This [separate run](bench/observations/runtime-sweep/report.md) used an earlier working tree with local changes. GoForj passed all ten workloads. Rates are medians of two trials. The last row counts connections that still responded after the idle interval.",
+            f"The [pooled build at `{source[:7]}`](https://github.com/goforj/ingress/commit/{source}) passed {verified} of {len(labels)} workloads. This [separate run](bench/{SWEEP}/report.md) used {full['repeat']} trials per proxy, alternating proxy order. Rates are medians. The last row counts connections that still responded after the idle interval.",
             "![Verified operations per second and idle connection counts across all ten workloads.](docs/images/workloads.svg)",
-            f"Stock Caddy has no raw TCP or UDP listener. Traefik had {errors} UDP verification errors, so its rate is marked **FAIL**. [Raw samples](bench/observations/runtime-sweep/samples.jsonl) · [CSV](bench/observations/runtime-sweep/results.csv)",
+            f"Stock Caddy has no raw TCP or UDP listener. **FAIL** means at least one trial failed verification. [Error counts](bench/{SWEEP}/report.md#total-errors) · [Samples](bench/{SWEEP}/samples.jsonl) · [CSV](bench/{SWEEP}/results.csv)",
             "<details>\n<summary>Workload sizes and all values</summary>\n\n"
             + table("Operations/s", cases)
             + "\n\n</details>",

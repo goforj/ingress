@@ -79,6 +79,30 @@ class Charts(unittest.TestCase):
                 self.assertEqual(len(labels), 3)
                 self.assertEqual(len({t.attrib["y"] for t in labels}), 3)
 
+    def test_sweep_counts_workloads_only_when_every_trial_passes(self):
+        args = readme.confirmations()
+        plan, host, rows = report.load(readme.ROOT / readme.SWEEP)
+        for sample in rows:
+            if sample["engine"] == "go" and sample["mode"] == "tls":
+                sample["errors"] = 1
+                break
+        with patch.object(report, "load", return_value=(plan, host, rows)):
+            section, _ = readme.snapshot(*args)
+        self.assertIn("passed 9 of 10 workloads", section)
+        self.assertIn("| HTTPS, 1 KiB | FAIL |", section)
+        self.assertIn(plan["commit"], section)
+        self.assertIn(f"{plan['repeat']} trials per proxy", section)
+
+    def test_sweep_requires_a_clean_pooled_run_with_all_controls_and_workloads(self):
+        args = readme.confirmations()
+        plan, host, rows = report.load(readme.ROOT / readme.SWEEP)
+        for change in ({"dirty": True}, {"pooled": False}, {"schema": 1}, {"cases": {}}):
+            with self.subTest(change=change), patch.object(
+                report, "load", return_value=(plan | change, host, rows)
+            ):
+                with self.assertRaisesRegex(ValueError, "clean pooled sweep"):
+                    readme.snapshot(*args)
+
     def test_rate_tables_match_the_copyable_values(self):
         section, tables = readme.snapshot(*readme.confirmations())
         for name, heading, count in (

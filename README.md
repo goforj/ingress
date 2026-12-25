@@ -23,7 +23,7 @@ The [pooled Go build](#pooled-http11) served **449,360 HTTP redirects per second
 | Native Go | Build the `native` target or use the [GoForj CLI preview](#deploy-with-goforj) | HTTP, HTTPS, WebSockets, TCP, UDP |
 | Native Go with pooled HTTP/1.1 | Build the `pooled` preview from this checkout | Same protocols as native Go, with [HTTP/1.1 limits](#pooled-http11) |
 
-The charts above use the pooled build. `forj deploy --ingress native` builds the standard Go image. [Compare both Go images](bench/README.md#compare-the-two-go-images) or [test without a public domain](#test-from-source).
+The charts use the pooled build. Choose `--ingress pooled` in the [GoForj CLI preview](#deploy-with-goforj) to try it. [Compare both Go images](bench/README.md#compare-the-two-go-images) or [test without a public domain](#test-from-source).
 
 ## Serve an app
 
@@ -138,9 +138,9 @@ forj deploy --host deploy@shop.example.com --domain shop.example.com --ingress n
 forj deploy:status
 ```
 
-The CLI verifies the pinned source and builds the standard Go image on the host. Run `forj deploy` to reuse the proxy. Other projects can use `--domain` on the same host. Selecting `native` never replaces an existing NGINX or Caddy proxy.
+Use `--ingress native` for Go's standard HTTP library or `--ingress pooled` for the [pooled HTTP/1.1 build](#pooled-http11). The CLI verifies the pinned Go modules and builds the image on the host. Run `forj deploy` to reuse it. Other projects on that host can use just `--domain`. Choosing a different proxy stops the deployment and leaves the existing proxy in place.
 
-Without `--ingress native`, the first managed HTTPS deployment installs the v0.1.0 NGINX release. To supply your own trusted Go image on a fresh host, set `FORJ_INGRESS_IMAGE` to an image already on that host, such as `forj-ingress:pooled`. This bypasses the verified build.
+The first managed HTTPS deployment defaults to the v0.1.0 NGINX release. To use your own trusted Go image on a fresh host, omit `--ingress` and set `FORJ_INGRESS_IMAGE` to an image already on that host. This bypasses the verified build.
 
 If your app also listens on port 7000, publish TCP and UDP on port 9000 with a separate project proxy.
 
@@ -293,26 +293,26 @@ The [shared worker comparisons](bench/README.md#shared-redirect-workers) used tw
 
 ### Complete workload sweep
 
-This [separate run](bench/observations/runtime-sweep/report.md) used an earlier working tree with local changes. GoForj passed all ten workloads. Rates are medians of two trials. The last row counts connections that still responded after the idle interval.
+The [pooled build at `486fcca`](https://github.com/goforj/ingress/commit/486fccaabb65c4ecd4469b97a4a3f2bd06413183) passed 10 of 10 workloads. This [separate run](bench/observations/pooled-sweep-486fcca/report.md) used 4 trials per proxy, alternating proxy order. Rates are medians. The last row counts connections that still responded after the idle interval.
 
 ![Verified operations per second and idle connection counts across all ten workloads.](docs/images/workloads.svg)
 
-Stock Caddy has no raw TCP or UDP listener. Traefik had 541 UDP verification errors, so its rate is marked **FAIL**. [Raw samples](bench/observations/runtime-sweep/samples.jsonl) · [CSV](bench/observations/runtime-sweep/results.csv)
+Stock Caddy has no raw TCP or UDP listener. **FAIL** means at least one trial failed verification. [Error counts](bench/observations/pooled-sweep-486fcca/report.md#total-errors) · [Samples](bench/observations/pooled-sweep-486fcca/samples.jsonl) · [CSV](bench/observations/pooled-sweep-486fcca/results.csv)
 
 <details>
 <summary>Workload sizes and all values</summary>
 
 | Operations/s | GoForj | Traefik | Caddy | NGINX |
 |---|---:|---:|---:|---:|
-| HTTPS, 1 KiB | 114,208 | 49,876 | 37,738 | 114,331 |
-| Mixed API | 135,861 | 57,406 | 41,991 | 134,223 |
-| Upload, 1 MiB | 3,110 | 3,024 | 2,896 | 2,171 |
-| Download, 1 MiB | 2,512 | 2,454 | 2,444 | 1,209 |
-| Event streams | 314 | 314 | 313 | 310 |
-| Fresh TLS connections | 8,296 | 6,948 | 6,553 | 5,833 |
-| HTTP redirects | 429,032 | 147,353 | 148,203 | 408,355 |
-| TCP relay | 178,606 | 135,229 | N/A | 164,481 |
-| UDP echoes | 235,955 | FAIL | N/A | 203,456 |
+| HTTPS, 1 KiB | 105,679 | 47,838 | 36,625 | 100,784 |
+| Mixed API | 123,542 | 54,338 | 40,082 | 121,122 |
+| Upload, 1 MiB | 2,867 | 2,815 | 2,685 | 1,897 |
+| Download, 1 MiB | 2,300 | 2,284 | 2,283 | 1,160 |
+| Event streams | 315 | 315 | 315 | 314 |
+| Fresh TLS connections | 8,262 | 6,718 | 6,324 | 5,653 |
+| HTTP redirects | 390,760 | 139,569 | 142,700 | 365,952 |
+| TCP relay | 160,349 | 125,598 | N/A | 148,705 |
+| UDP echoes | 211,941 | FAIL | N/A | 193,821 |
 | Idle connections (count) | 10,000 | 10,000 | N/A | 10,000 |
 
 </details>
@@ -326,6 +326,8 @@ Replace `docker@lab` with your [Linux Docker host](bench/README.md#set-up-the-la
 ```sh
 ./bench/run --host docker@lab --pooled --cases http --clients 512 --seconds 8 --repeat 4
 ./bench/run --host docker@lab --pooled --cases tls api --seconds 5 --repeat 2
+./bench/run --host docker@lab --pooled --seconds 7 --repeat 4 \
+  --cases tls api upload download events churn http tcp udp hold
 ```
 
 To exercise route changes and certificate renewal over several hours, run the [mixed traffic soak test](bench/README.md#run-a-soak-test).
