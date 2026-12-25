@@ -1,0 +1,44 @@
+diff --git a/internal/transport/relay.go b/internal/transport/relay.go
+index 2ca072a..d1f4336 100644
+--- a/internal/transport/relay.go
++++ b/internal/transport/relay.go
+@@ -63,5 +63 @@ func Tunnel(client *net.TCPConn, dst string) {
+-	state := pollStream(client, server)
+-	if state.failed {
+-		return
+-	}
+-	relayStream(client, server, state)
++	forwardStream(client, server)
+diff --git a/internal/transport/stream_linux.go b/internal/transport/stream_linux.go
+index 5b9e38b..b348b37 100644
+--- a/internal/transport/stream_linux.go
++++ b/internal/transport/stream_linux.go
+@@ -15,0 +16,17 @@ var nextWorker atomic.Uint64
++var directStreams = make(chan struct{}, 2*len(streamWorkers))
++
++// forwardStream avoids a worker handoff on lightly loaded hosts. The bounded
++// slots keep large groups of idle connections on the shared workers.
++func forwardStream(client, server *net.TCPConn) {
++	var state handoff
++	select {
++	case directStreams <- struct{}{}:
++		defer func() { <-directStreams }()
++	default:
++		state = pollStream(client, server)
++		if state.failed {
++			return
++		}
++	}
++	relayStream(client, server, state)
++}
+diff --git a/internal/transport/stream_other.go b/internal/transport/stream_other.go
+index cfd8294..6d2e84b 100644
+--- a/internal/transport/stream_other.go
++++ b/internal/transport/stream_other.go
+@@ -7,2 +7,4 @@ import "net"
+-// pollStream leaves forwarding to the portable relay outside Linux.
+-func pollStream(_, _ *net.TCPConn) handoff { return handoff{} }
++// forwardStream uses the portable relay when epoll is unavailable.
++func forwardStream(client, server *net.TCPConn) {
++	relayStream(client, server, handoff{})
++}

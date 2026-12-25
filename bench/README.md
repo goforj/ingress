@@ -344,6 +344,8 @@ The [guarded listener profile](records/redirect-guarded-profile/comparison.md) a
 
 Linux starts with one 4 KiB scratch buffer per epoll worker. A full read, a blocked write or a half-close moves the connection to the portable relay. It sends any unwritten bytes before reading more in that direction. The other direction can continue independently.
 
+At 1,000 clients, shared Linux workers forwarded 25% more responses per second than the portable relay. At four clients the portable relay was faster. The [TCP forwarding experiment](experiments/tcp-relay/README.md) shows why we kept shared workers and includes the patches and results for all four proxies.
+
 On Linux and macOS, the portable relay starts each TCP direction at 4 KiB. A full read switches the next read to a 65,535-byte buffer. Eight consecutive reads of 2 KiB or less switch back. A parked TCP read holds no buffer. UDP always reads into 65,535 bytes so a large packet can follow a small one without truncation.
 
 Both pools grow on demand. Go can reclaim unused buffers during garbage collection. The pool sizes do not set a memory limit or guarantee when the operating system will recover memory.

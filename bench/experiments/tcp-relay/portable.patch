@@ -1,0 +1,11 @@
+diff --git a/internal/transport/relay.go b/internal/transport/relay.go
+index 2ca072a..efeedf3 100644
+--- a/internal/transport/relay.go
++++ b/internal/transport/relay.go
+@@ -63,5 +63 @@ func Tunnel(client *net.TCPConn, dst string) {
+-	state := pollStream(client, server)
+-	if state.failed {
+-		return
+-	}
+-	relayStream(client, server, state)
++	relayStream(client, server, handoff{})

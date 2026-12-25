@@ -1,0 +1,64 @@
+diff --git a/internal/transport/stream_linux.go b/internal/transport/stream_linux.go
+index b348b37..5648c33 100644
+--- a/internal/transport/stream_linux.go
++++ b/internal/transport/stream_linux.go
+@@ -4,0 +5 @@ import (
++	"os"
+@@ -7,0 +9 @@ import (
++	"time"
+@@ -13 +15 @@ import (
+-// Keep the number of blocking epoll waiters bounded across all listeners.
++// Share the same workers across all listeners.
+@@ -81,0 +84,4 @@ func (w *streamWorker) add(p *streamPair) bool {
++		if err := unix.SetNonblock(ep, true); err != nil {
++			unix.Close(ep)
++			return false
++		}
+@@ -105 +111 @@ func (w *streamWorker) add(p *streamPair) bool {
+-		go w.run()
++		go w.run(os.NewFile(uintptr(w.ep), "ingress-tcp"))
+@@ -121 +127,2 @@ func (w *streamWorker) release(key int32, p *streamPair) {
+-func (w *streamWorker) run() {
++func (w *streamWorker) run(queue *os.File) {
++	defer queue.Close()
+@@ -126,0 +134,15 @@ func (w *streamWorker) run() {
++	// An idle epoll wait must leave a Go processor available for unrelated flows.
++	poller, err := queue.SyscallConn()
++	if err == nil {
++		err = queue.SetReadDeadline(time.Time{})
++	}
++	var n int
++	var pollErr error
++	collect := func(fd uintptr) bool {
++		for {
++			n, pollErr = unix.EpollWait(int(fd), events[:], 0)
++			if pollErr != unix.EINTR {
++				return n > 0 || pollErr != nil
++			}
++		}
++	}
+@@ -128,3 +150,2 @@ func (w *streamWorker) run() {
+-		n, err := unix.EpollWait(w.ep, events[:], -1)
+-		if err == unix.EINTR {
+-			continue
++		if err == nil && !collect(uintptr(w.ep)) {
++			err = poller.Read(collect)
+@@ -133 +154 @@ func (w *streamWorker) run() {
+-		if err != nil {
++		if err != nil || pollErr != nil {
+@@ -146 +166,0 @@ func (w *streamWorker) run() {
+-			unix.Close(w.ep)
+diff --git a/internal/transport/stream_linux_test.go b/internal/transport/stream_linux_test.go
+index d4736d9..883040e 100644
+--- a/internal/transport/stream_linux_test.go
++++ b/internal/transport/stream_linux_test.go
+@@ -4,0 +5 @@ import (
++	"os"
+@@ -157 +158,6 @@ func TestPollFailure(t *testing.T) {
+-	w.run()
++	queue, err := os.Open(os.DevNull)
++	if err != nil {
++		t.Fatal(err)
++	}
++	queue.Close()
++	w.run(queue)
