@@ -1,0 +1,13 @@
+#!/bin/sh
+# Run the same module and replay checks as CI without starting Docker.
+set -eu
+cd "$(dirname "$0")/.."
+export GOWORK=off
+for module in . bench pooled; do
+    go -C "$module" test -race ./...
+    go -C "$module" vet ./...
+done
+export GOWORK="$PWD/pooled.work"
+go test -race -tags pooled -overlay=pooled/overlay.json ./...
+go vet -tags pooled -overlay=pooled/overlay.json ./...
+python3 -B -m unittest discover -s bench

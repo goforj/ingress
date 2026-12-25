@@ -81,6 +81,8 @@ def record(folder, root, name, baseline=None):
             raise ValueError("Cannot promote a failed run to a baseline")
         if baseline:
             render(dest, baseline)
+            started = json.loads((baseline / "plan.json").read_text())["started"]
+            (dest / "baseline.txt").write_text(started + "\n")
     except BaseException:
         shutil.rmtree(dest)
         raise

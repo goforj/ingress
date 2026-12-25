@@ -194,10 +194,35 @@ class Reports(unittest.TestCase):
         with self.assertRaises(ValueError):
             report.render(source, bad)
 
+    def test_checked_in_records(self):
+        records = Path(__file__).resolve().parent / "records"
+        folders = sorted(path for path in records.iterdir() if path.is_dir())
+        self.assertTrue(folders)
+        by_start = {report.load(path)[0]["started"]: path for path in folders}
+        for path in folders:
+            with self.subTest(record=path.name):
+                ref = path / "baseline.txt"
+                baseline = None
+                if ref.exists():
+                    started = ref.read_text().strip()
+                    self.assertIn(started, by_start, "Include the baseline record")
+                    baseline = by_start[started]
+                generated = report.record(path, self.root, path.name, baseline)
+                self.assertEqual(
+                    {file.name for file in generated.iterdir()},
+                    {file.name for file in path.iterdir()},
+                )
+                for file in generated.iterdir():
+                    original = path / file.name
+                    self.assertEqual(
+                        file.read_bytes(), original.read_bytes(), str(original)
+                    )
+
     def test_record_comparison(self):
         source = self.sample()
         baseline = self.sample("control", rate=10, verified=20)
         dest = report.record(source, self.root, "candidate", baseline)
+        self.assertEqual((dest / "baseline.txt").read_text(), "control\n")
         self.assertIn("+100.0%", (dest / "comparison.md").read_text())
         with self.assertRaises(ValueError):
             report.record(
