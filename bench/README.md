@@ -198,7 +198,9 @@ During every burst, the runner switches each Go proxy between two backends and w
 
 ### Read a soak report
 
-Open `report.md` in the printed directory under `bench/results/`. To pick a directory, pass `--output` with a new path. `plan.json` identifies the images and driver. `samples.jsonl` contains one resource sample per proxy at startup and after each minute. Each traffic entry includes its verified count, errors, p99 and maximum latency in microseconds. The chart in `memory.svg` plots anonymous memory for all five proxies on one scale.
+Open `report.md` in the printed directory under `bench/results/`. To pick a directory, pass `--output` with a new path. `plan.json` identifies the images and driver. `samples.jsonl` contains one resource sample per proxy at startup and after each minute. Each traffic entry includes its verified count, errors, p99 and maximum latency in microseconds.
+
+On phones, the report shows the opening median, closing median and highest minute sample of anonymous memory for each proxy. Each median covers one hour or half the run, whichever is shorter. Open **Full timeline** to see every minute on a shared scale. The report lists total memory separately.
 
 The runner checks every minute for missing traffic, the expected backend, live certificate expiry and out-of-memory kills. Failed checks, exchange errors, an incomplete run or a failed driver result in a nonzero exit. A late response may cause the driver to skip a tick. The report shows verified exchanges as a percentage of scheduled exchanges so those delays remain visible.
 
@@ -208,7 +210,7 @@ To inspect a run in progress, pass its directory to the report reader. The previ
 python3 bench/soak_report.py bench/results/four-hours --progress
 ```
 
-To save a completed run, use `--record` with a new name. The command rejects incomplete or failed runs. It writes the original plan, compressed minute samples, report and chart under `bench/soaks/`.
+To save a completed run, use `--record` with a new name. The command rejects incomplete or failed runs. It writes the original plan, compressed minute samples, report and both memory views under `bench/soaks/`.
 
 ```sh
 python3 bench/soak_report.py bench/results/four-hours --record four-hours

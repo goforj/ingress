@@ -96,6 +96,17 @@ def schedule(engine, minute):
     return modes
 
 
+def memory_window(minutes):
+    """Use separate opening and closing samples for short runs when possible."""
+    return min(60, max(1, minutes // 2))
+
+
+def memory_values(values, window):
+    """Keep the mobile summary and full report on the same minute samples."""
+    stats = median(values[:window]), median(values[-window:]), max(values)
+    return tuple(f"{v:.2f}" for v in stats)
+
+
 def summarize(engine, rows):
     """Reject missing workloads, silent route failures and expired certificates."""
     errors = checks = switches = renewals = verified = scheduled = 0
@@ -138,12 +149,14 @@ def summarize(engine, rows):
             switches += 1
     samples = rows[1:]
     minutes = len(samples)
-    window = min(60, max(1, minutes // 2))
+    window = memory_window(minutes)
     first, last = rows[0], rows[-1]
     avg_cpu = (
         (last["cpu_us"] - first["cpu_us"]) / (last["time"] - first["time"]) / 10000
     )
-    active = [r["anon_bytes"] / 1048576 for r in samples]
+    opening, closing, peak = memory_values(
+        [r["anon_bytes"] / 1048576 for r in samples], window
+    )
     p99 = [
         r["traffic"]["api"]["p99_us"] / 1000
         for r in samples
@@ -164,9 +177,9 @@ def summarize(engine, rows):
         "API p99, median minute (ms)": f"{median(p99):.2f}" if p99 else "N/A",
         "API p99, worst minute (ms)": f"{max(p99):.2f}" if p99 else "N/A",
         "CPU use (% of one core)": f"{avg_cpu:.2f}",
-        f"Anonymous memory, first {window} min (MiB)": f"{median(active[:window]):.2f}",
-        f"Anonymous memory, last {window} min (MiB)": f"{median(active[-window:]):.2f}",
-        "Highest anonymous memory sample (MiB)": f"{max(active):.2f}",
+        f"Anonymous memory, first {window} min (MiB)": opening,
+        f"Anonymous memory, last {window} min (MiB)": closing,
+        "Highest anonymous memory sample (MiB)": peak,
         "Highest total memory sample (MiB)": f"{max(r['memory_bytes'] for r in samples) / 1048576:.2f}",
         "Most open TCP connections": str(
             max(
@@ -259,20 +272,29 @@ def report(plan, series):
 
 
 def artifacts(folder):
-    """Recreate both presentation files from a complete set of minute samples."""
+    """Recreate the report and both memory views from complete minute samples."""
     plan, series = load(folder)
     text, passed = report(plan, series)
     memory = {
         label: [row["anon_bytes"] / 1048576 for row in series[engine][1:]]
         for engine, label in zip(ENGINES, LABELS)
     }
+    window = memory_window(plan["minutes"])
+    summary = {name: memory_values(values, window) for name, values in memory.items()}
     raw = "samples.jsonl" if (folder / "samples.jsonl").exists() else "samples.jsonl.gz"
     text += (
         "\n## Memory over time\n\n"
-        "![Anonymous memory in MiB for all five images, sampled once per minute.](memory.svg)\n\n"
-        f"[Images and driver](plan.json) · [Minute samples]({raw})\n"
+        "<picture>\n"
+        '  <source media="(max-width: 600px)" srcset="memory-compact.svg">\n'
+        '  <img src="memory.svg" alt="Anonymous memory in MiB for all five proxies, sampled once per minute.">\n'
+        "</picture>\n\n"
+        f"[Full timeline](memory.svg) · [Images and driver](plan.json) · [Minute samples]({raw})\n"
     )
-    return {"report.md": text, "memory.svg": charts.memory_chart(memory)}, passed
+    return {
+        "report.md": text,
+        "memory.svg": charts.memory_chart(memory),
+        "memory-compact.svg": charts.memory_table(summary, window),
+    }, passed
 
 
 def save(folder):

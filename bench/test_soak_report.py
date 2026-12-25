@@ -133,7 +133,13 @@ class SoakReplay(unittest.TestCase):
                     soak_report.record(self.root, name)
         self.assertEqual(
             sorted(p.name for p in dest.iterdir()),
-            ["memory.svg", "plan.json", "report.md", "samples.jsonl.gz"],
+            [
+                "memory-compact.svg",
+                "memory.svg",
+                "plan.json",
+                "report.md",
+                "samples.jsonl.gz",
+            ],
         )
         self.assertEqual(soak_report.samples(dest), self.samples.read_bytes())
         self.assertEqual(
@@ -144,6 +150,8 @@ class SoakReplay(unittest.TestCase):
         for name, content in files.items():
             self.assertEqual((dest / name).read_text(), content)
         self.assertIn("(samples.jsonl.gz)", files["report.md"])
+        self.assertIn('srcset="memory-compact.svg"', files["report.md"])
+        self.assertIn("[Full timeline](memory.svg)", files["report.md"])
         chart = ElementTree.fromstring(files["memory.svg"])
         lines = chart.findall(".//{*}polyline")
         self.assertEqual(len(lines), 5)
@@ -152,6 +160,39 @@ class SoakReplay(unittest.TestCase):
             self.assertEqual(len(points), 16)
             self.assertEqual(points[0], "124.7,363.4")
             self.assertEqual(points[-1], "930.0,174.4")
+
+    def test_compact_memory_matches_the_report_for_each_proxy(self):
+        for i, row in enumerate(self.rows):
+            row["anon_bytes"] += (i % 5 if row["minute"] else 200) * 1048576
+        self.write()
+        files, passed = soak_report.artifacts(self.root)
+        self.assertTrue(passed)
+        chart = ElementTree.fromstring(files["memory-compact.svg"])
+        self.assertEqual(chart.attrib["role"], "img")
+        self.assertIn("MiB", chart.findtext("{*}title"))
+        desc = chart.findtext("{*}desc")
+        self.assertIn("8-minute medians", desc)
+        labels = [t.text for t in chart.findall("{*}text")]
+        self.assertEqual(labels[1:5], ["Proxy", "First", "Last", "Peak"])
+        for i, name in enumerate(soak_report.LABELS):
+            values = [f"{v + i:.2f}" for v in (4.5, 12.5, 16)]
+            self.assertIn(f"{name}. First {values[0]}", desc)
+            self.assertEqual(labels[5 + 4 * i : 9 + 4 * i], [name, *values])
+
+    def test_memory_windows_cover_a_single_sample_and_stop_at_one_hour(self):
+        for minutes, expected in ((1, 1), (5, 2), (120, 60), (1320, 60)):
+            with self.subTest(minutes=minutes):
+                values = list(range(1, minutes + 1))
+                window = soak_report.memory_window(minutes)
+                self.assertEqual(window, expected)
+                self.assertEqual(
+                    soak_report.memory_values(values, window),
+                    (
+                        f"{(1 + expected) / 2:.2f}",
+                        f"{minutes - (expected - 1) / 2:.2f}",
+                        f"{minutes:.2f}",
+                    ),
+                )
 
     def test_record_rejects_incomplete_or_failed_input(self):
         root = self.root / "archive"
