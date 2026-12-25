@@ -2,7 +2,10 @@
 
 package main
 
-import "net"
+import (
+	"io"
+	"net"
+)
 
 type replyReader struct{ conn *net.UDPConn }
 
@@ -18,4 +21,10 @@ func (r *replyReader) receive() (*datagram, int, error) {
 		return nil, 0, err
 	}
 	return buf, n, nil
+}
+
+// copyStream lets the standard library select the platform copy path.
+func copyStream(to, from *net.TCPConn) error {
+	_, err := io.Copy(to, from)
+	return err
 }

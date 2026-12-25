@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"io"
 	"log"
 	"net"
 	"net/netip"
@@ -52,7 +51,7 @@ func tunnel(client *net.TCPConn, dst netip.AddrPort) {
 	defer server.Close()
 	done := make(chan struct{})
 	copyHalf := func(to, from *net.TCPConn) {
-		if _, err := io.Copy(to, from); err != nil {
+		if err := copyStream(to, from); err != nil {
 			to.Close()
 			from.Close()
 			return
