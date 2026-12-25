@@ -8,7 +8,10 @@
 
 The [pooled Go build](#pooled-http11) served **449,360 HTTP redirects per second** with 512 clients and two CPUs. It also led on mixed API throughput. GoForj and NGINX were within 0.4% on persistent HTTPS. The [v0.1.0 release](#choose-an-image) uses NGINX.
 
-![Verified requests per second for GoForj, Traefik, Caddy and NGINX. The benchmark tables below give the results for all four proxies.](docs/images/throughput.svg)
+<picture>
+  <source media="(max-width: 600px)" srcset="docs/images/throughput-compact.svg">
+  <img src="docs/images/throughput.svg" alt="Verified requests per second for GoForj, Traefik, Caddy and NGINX. The benchmark tables below give the results for all four proxies.">
+</picture>
 
 [Latency and memory](#mixed-api-and-persistent-https) · [All ten workloads](#complete-workload-sweep) · [Reproduce the charts](#run-the-comparison)
 
@@ -196,7 +199,10 @@ The mixed API test cycled through two GETs, a 4 KiB POST and a request for a mis
 
 With 128 API clients, GoForj served the most requests per second and used the least CPU time per request. NGINX had the lowest p99 latency and peak memory.
 
-![Mixed API with the pooled Go build, Traefik, Caddy and NGINX. The tables below give the values for all three metrics.](docs/images/mixed-api.svg)
+<picture>
+  <source media="(max-width: 600px)" srcset="docs/images/mixed-api-compact.svg">
+  <img src="docs/images/mixed-api.svg" alt="Mixed API latency, CPU time and memory for pooled GoForj, Traefik, Caddy and NGINX. The tables below give all the values.">
+</picture>
 
 <details>
 <summary>Latency, CPU time and peak memory</summary>

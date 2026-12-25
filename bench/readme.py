@@ -64,8 +64,8 @@ def confirmations():
 
 def figures(plan, groups, redirects):
     api, tls = plan["cases"]["api"], plan["cases"]["tls"]
-    return {
-        IMAGES / "throughput.svg": charts.chart(
+    comparisons = {
+        "throughput": (
             "Verified requests per second with two CPUs per proxy",
             "Requests/s",
             "Higher is better",
@@ -77,7 +77,7 @@ def figures(plan, groups, redirects):
                 charts.column("HTTPS · 1 KiB", f"{tls} clients", groups, "tls", "rate"),
             ],
         ),
-        IMAGES / "mixed-api.svg": charts.chart(
+        "mixed-api": (
             f"Mixed API latency and resource use with {api} clients",
             "Mixed API",
             "Lower is better",
@@ -89,6 +89,11 @@ def figures(plan, groups, redirects):
                 charts.column("Peak memory", "MiB", groups, "api", "peak_bytes"),
             ],
         ),
+    }
+    return {
+        IMAGES / f"{name}{suffix}.svg": charts.chart(*spec, compact=bool(suffix))
+        for name, spec in comparisons.items()
+        for suffix in ("", "-compact")
     }
 
 
@@ -119,7 +124,10 @@ def snapshot(plan, groups, redirects):
             f"The mixed API test cycled through two GETs, a 4 KiB POST and a request for a missing resource. The HTTPS test fetched 1 KiB responses over persistent TLS 1.3 connections. Both used HTTP/1.1. The [two {plan['seconds']}-second trials](bench/records/tls-api-stable/report.md) ran in opposite proxy orders.",
             table("Requests/s", workloads),
             f"With {api} API clients, GoForj served the most requests per second and used the least CPU time per request. NGINX had the lowest p99 latency and peak memory.",
-            "![Mixed API with the pooled Go build, Traefik, Caddy and NGINX. The tables below give the values for all three metrics.](docs/images/mixed-api.svg)",
+            """<picture>
+  <source media="(max-width: 600px)" srcset="docs/images/mixed-api-compact.svg">
+  <img src="docs/images/mixed-api.svg" alt="Mixed API latency, CPU time and memory for pooled GoForj, Traefik, Caddy and NGINX. The tables below give all the values.">
+</picture>""",
             details(workloads),
             "### HTTP redirects with the pooled listener",
             "NGINX led at four clients. GoForj led at 64 and 512. The client checked the HTTPS destination and response code for every GET. Traefik returned 301 and the other proxies returned 308.",

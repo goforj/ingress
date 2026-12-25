@@ -34,6 +34,7 @@ class Charts(unittest.TestCase):
         }
         for path, svg in readme.figures(plan, api, redirects).items():
             with self.subTest(path=path):
+                self.assertIn(f'docs/images/{path.name}"', readme.README.read_text())
                 root = ElementTree.fromstring(svg)
                 self.assertEqual(root.attrib["role"], "img")
                 self.assertTrue(root.findtext("{*}title"))
@@ -42,7 +43,8 @@ class Charts(unittest.TestCase):
                 self.assertEqual([r.attrib["class"] for r in rows], list(NAMES))
                 for engine, row in zip(NAMES, rows):
                     self.assertIn(NAMES[engine], desc)
-                    for i, (source, mode, field) in enumerate(sources[path.name]):
+                    data = sources[path.name.replace("-compact", "")]
+                    for i, (source, mode, field) in enumerate(data):
                         column = i + 1
                         label = row.findall("{*}text[@class='value']")[i].text
                         self.assertEqual(
@@ -61,6 +63,21 @@ class Charts(unittest.TestCase):
                             delta=0.00003,
                             msg=f"{engine} column {column}",
                         )
+
+    def test_compact_charts_keep_every_label(self):
+        figures = readme.figures(*readme.confirmations())
+        self.assertEqual(len(figures), 4)
+        for stem in ("throughput", "mixed-api"):
+            wide = ElementTree.fromstring(figures[readme.IMAGES / f"{stem}.svg"])
+            small = ElementTree.fromstring(
+                figures[readme.IMAGES / f"{stem}-compact.svg"]
+            )
+            self.assertEqual(wide.findtext("{*}desc"), small.findtext("{*}desc"))
+            self.assertLess(int(small.attrib["width"]), int(wide.attrib["width"]))
+            for proxy in small.findall("{*}g"):
+                labels = proxy.findall("{*}text[@class='key']")
+                self.assertEqual(len(labels), 3)
+                self.assertEqual(len({t.attrib["y"] for t in labels}), 3)
 
     def test_missing_failed_and_zero_samples(self):
         _, groups, _ = readme.confirmations()
