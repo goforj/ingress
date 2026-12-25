@@ -208,9 +208,21 @@ GOWORK="$PWD/pooled.work" go test -tags pooled -overlay=pooled/overlay.json -run
 go tool pprof -top -inuse_space "$profile_dir/pooled/heap.pprof"
 ```
 
-Each empty output directory receives `cpu.pprof`, `heap.pprof` and `result.json`. The JSON includes live heap and stack bytes, verified replies, source revision, dirty state and toolchain. Use `-capacity-clients 512` or `2000` and `-capacity-duration 6s` to repeat the capacity diagnostics. `-capacity-procs` changes the proxy's processor count.
+Each empty output directory receives `cpu.pprof`, `heap.pprof`, `heap-after-load.pprof` and `result.json`. The JSON includes live heap and stack bytes, verified replies, source revision, dirty state, toolchain, CPU time and origin connection counts. Use `-capacity-clients 512` or `2000` and `-capacity-duration 6s` to repeat the capacity diagnostics. `-capacity-procs` changes the proxy's processor count. Collection stops after 4,096 origin connections to bound local connection churn.
 
-The snapshot forces a garbage collection and includes profiling and test-process overhead. These local diagnostics do not compare proxies. Instrumentation stays in test files, so production images remain unprofiled.
+In native mode, `-capacity-idle-conns` overrides the idle origin cache for an experiment. `-capacity-idle-wait 31s` adds a snapshot after clients close and the production 30-second idle timeout expires. The JSON records open origin sockets after load and after the wait, alongside both memory snapshots.
+
+To compare native origin reuse with finite traffic on Linux or macOS, run three bursts per idle limit. Reverse `-capacity-burst-order` in a later run to check order effects. The driver and backend share the process in this finite comparison. Its connection counts and local p99 are separate from the isolated proxy profiles above.
+
+```sh
+GOWORK=off go test -run '^TestNativeOriginBursts$' -v . -args -capacity-origin-bursts -capacity-clients 512 -capacity-burst-order 128,256,512 -capacity-output "$profile_dir/bursts"
+```
+
+Each native route owns its transport. An experimental 512-connection idle cache can retain up to 384 more origin sockets than 128 for at most 30 seconds without reuse. Retiring the route closes its idle connections immediately. This per-route cache has no fixed host-wide ceiling, and it does not cap concurrent requests.
+
+For a cumulative idle-cache measurement, run `TestNativeIdleFootprint` with `-capacity-idle-routes 4 -capacity-clients 512 -capacity-burst-order 128,512`. It checks open origin sockets across independent routes and their release on retirement. Heap and stack deltas cover both sides of the loopback connections in one process, so they conservatively bound the proxy cache cost and differ from container memory. The complete diagnostic stays within 4,096 origin connections.
+
+The snapshot forces a garbage collection and includes profiling and test-process overhead. `p99_us` covers all verified round trips, including warmup and the forced collection, with the benchmark driver's 500 ms histogram cap. CPU time covers the proxy child's lifetime, including startup and any idle wait. These local diagnostics do not compare proxies. Instrumentation stays in test files, so production images remain unprofiled.
 
 ### Shared redirect workers
 

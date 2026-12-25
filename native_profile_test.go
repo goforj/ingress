@@ -31,12 +31,19 @@ var capacityOutput = flag.String("capacity-output", "", "empty directory for an 
 var capacityClients = flag.Int("capacity-clients", 512, "persistent HTTP/1.1 TLS clients (1 to 2048)")
 var capacityDuration = flag.Duration("capacity-duration", 6*time.Second, "profile duration after every client receives a valid response")
 var capacityProcs = flag.Int("capacity-procs", 2, "Go processors in the isolated proxy process")
+var capacityIdleConns = flag.Int("capacity-idle-conns", 0, "native-only idle origin limit override (0 keeps the production default)")
+var capacityIdleWait = flag.Duration("capacity-idle-wait", 0, "optional idle interval after closing the load clients")
+
+// capacityOriginBudget bounds connection churn on a shared developer workstation.
+const capacityOriginBudget = 4096
 
 type capacityOptions struct {
-	Output   string
-	Clients  int
-	Duration time.Duration
-	Procs    int
+	Output    string
+	Clients   int
+	Duration  time.Duration
+	Procs     int
+	IdleConns int
+	IdleWait  time.Duration
 }
 
 type capacityEndpoint struct {
@@ -51,10 +58,52 @@ type capacityMemory struct {
 	RuntimeBytes uint64 `json:"runtime_bytes"`
 }
 
+type capacityOriginStats struct {
+	total  atomic.Int64
+	open   atomic.Int64
+	budget int64
+	cancel context.CancelFunc
+}
+
+// observe stops churn-heavy diagnostics at an explicit local connection budget.
+func (s *capacityOriginStats) observe(_ net.Conn, state http.ConnState) {
+	switch state {
+	case http.StateNew:
+		s.open.Add(1)
+		if s.total.Add(1) == s.budget+1 {
+			s.cancel()
+		}
+	case http.StateClosed:
+		s.open.Add(-1)
+	}
+}
+
+type capacityHistogram [500001]atomic.Uint64
+
+// record uses the benchmark driver's microsecond buckets and half-second cap.
+func (h *capacityHistogram) record(d time.Duration) {
+	h[min(d.Microseconds(), 500000)].Add(1)
+}
+
+// p99 returns the nearest-rank latency across all verified round trips.
+func (h *capacityHistogram) p99(total uint64) int {
+	var count uint64
+	for i := range h {
+		count += h[i].Load()
+		if count*100 >= total*99 {
+			return i
+		}
+	}
+	return len(h) - 1
+}
+
 // prepare rejects invalid inputs and protects existing results before starting any subprocess.
 func (o capacityOptions) prepare() error {
 	if o.Output == "" || o.Clients < 1 || o.Clients > 2048 || o.Duration <= 0 || o.Procs < 1 {
 		return errors.New("provide capacity-output, 1 to 2048 clients, a positive duration and at least one processor")
+	}
+	if o.IdleConns < 0 || o.IdleConns > 2048 || o.IdleWait < 0 || (o.IdleConns != 0 && capacityVariant != "native") {
+		return errors.New("idle overrides require native mode, at most 2048 connections and a nonnegative wait")
 	}
 	if err := os.MkdirAll(o.Output, 0750); err != nil {
 		return err
@@ -74,7 +123,7 @@ func TestNativeCapacityProfile(t *testing.T) {
 	if *capacityOutput == "" {
 		t.Skip("set -capacity-output to collect local persistent TLS profiles")
 	}
-	runCapacityProfile(t, capacityOptions{*capacityOutput, *capacityClients, *capacityDuration, *capacityProcs})
+	runCapacityProfile(t, capacityOptions{*capacityOutput, *capacityClients, *capacityDuration, *capacityProcs, *capacityIdleConns, *capacityIdleWait})
 }
 
 // TestNativeCapacityProxy keeps all profiling instrumentation outside production builds.
@@ -89,7 +138,7 @@ func TestNativeCapacityProxy(t *testing.T) {
 	}
 	runtime.GOMAXPROCS(options.Procs)
 	runtime.MemProfileRate = 4096
-	addr, cfg := capacityProxy(t, os.Getenv("INGRESS_CAPACITY_ORIGIN"))
+	addr, cfg := capacityProxy(t, os.Getenv("INGRESS_CAPACITY_ORIGIN"), options.IdleConns)
 	c, err := tls.Dial("tcp4", addr, cfg)
 	if err != nil {
 		t.Fatal(err)
@@ -120,11 +169,11 @@ func TestNativeCapacityProxy(t *testing.T) {
 			if err := replies.Encode(capacityMemory{}); err != nil {
 				t.Fatal(err)
 			}
-		case "heap":
+		case "heap", "heap-after-load", "heap-after-idle":
 			runtime.GC()
 			var m runtime.MemStats
 			runtime.ReadMemStats(&m)
-			heap, err := os.Create(filepath.Join(output, "heap.pprof"))
+			heap, err := os.Create(filepath.Join(output, commands.Text()+".pprof"))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -153,14 +202,20 @@ func runCapacityProfile(t *testing.T, options capacityOptions) {
 		t.Fatal(err)
 	}
 	body := strings.Repeat("x", 1024)
-	origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { io.WriteString(w, body) }))
+	ctx, cancel := context.WithTimeout(t.Context(), options.Duration+options.IdleWait+45*time.Second)
+	t.Cleanup(cancel)
+	origins := &capacityOriginStats{budget: capacityOriginBudget, cancel: func() {
+		t.Logf("stopping after %d origin connections to protect local ports", capacityOriginBudget)
+		cancel()
+	}}
+	origin := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { io.WriteString(w, body) }))
+	origin.Config.ConnState = origins.observe
+	origin.Start()
 	t.Cleanup(origin.Close)
 	binary, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
 	}
-	ctx, cancel := context.WithTimeout(t.Context(), options.Duration+45*time.Second)
-	t.Cleanup(cancel)
 	cmd := exec.CommandContext(ctx, binary, "-test.run=^TestNativeCapacityProxy$", "-test.timeout=0")
 	encoded, err := json.Marshal(options)
 	if err != nil {
@@ -202,6 +257,7 @@ func runCapacityProfile(t *testing.T, options capacityOptions) {
 	var ready, workers sync.WaitGroup
 	var stopped atomic.Bool
 	var verified, failures atomic.Uint64
+	var latency capacityHistogram
 	firstError := make(chan error, 1)
 	gate := make(chan struct{}, 32)
 	ready.Add(options.Clients)
@@ -235,7 +291,8 @@ func runCapacityProfile(t *testing.T, options capacityOptions) {
 			defer c.Close()
 			r := bufio.NewReader(c)
 			for !stopped.Load() {
-				c.SetDeadline(time.Now().Add(5 * time.Second))
+				started := time.Now()
+				c.SetDeadline(started.Add(5 * time.Second))
 				if _, err := io.WriteString(c, "GET / HTTP/1.1\r\nHost: example.com\r\n\r\n"); err != nil {
 					fail(err)
 					return
@@ -251,6 +308,7 @@ func runCapacityProfile(t *testing.T, options capacityOptions) {
 					fail(fmt.Errorf("invalid response: status=%d bytes=%d error=%v", response.StatusCode, len(payload), err))
 					return
 				}
+				latency.record(time.Since(started))
 				verified.Add(1)
 				if first {
 					first = false
@@ -286,6 +344,35 @@ func runCapacityProfile(t *testing.T, options capacityOptions) {
 		t.Fatal(err)
 	}
 	stop()
+	time.Sleep(100 * time.Millisecond)
+	if _, err := io.WriteString(input, "heap-after-load\n"); err != nil {
+		t.Fatal(err)
+	}
+	var afterLoad capacityMemory
+	if err := replies.Decode(&afterLoad); err != nil {
+		t.Fatal(err)
+	}
+	openAfterLoad := origins.open.Load()
+	var afterIdle *capacityMemory
+	var openAfterIdle *int64
+	if options.IdleWait > 0 {
+		idle := time.NewTimer(options.IdleWait)
+		defer idle.Stop()
+		select {
+		case <-idle.C:
+		case <-ctx.Done():
+			t.Fatal(ctx.Err())
+		}
+		if _, err := io.WriteString(input, "heap-after-idle\n"); err != nil {
+			t.Fatal(err)
+		}
+		afterIdle = new(capacityMemory)
+		if err := replies.Decode(afterIdle); err != nil {
+			t.Fatal(err)
+		}
+		open := origins.open.Load()
+		openAfterIdle = &open
+	}
 	if _, err := io.WriteString(input, "stop\n"); err != nil {
 		t.Fatal(err)
 	}
@@ -298,18 +385,47 @@ func runCapacityProfile(t *testing.T, options capacityOptions) {
 	}
 	result := struct {
 		capacityMemory
-		Variant    string `json:"variant"`
-		Go         string `json:"go"`
-		OS         string `json:"os"`
-		Arch       string `json:"arch"`
-		Clients    int    `json:"clients"`
-		Processors int    `json:"processors"`
-		Duration   string `json:"duration"`
-		Verified   uint64 `json:"verified"`
-		Errors     uint64 `json:"errors"`
-		Commit     string `json:"commit"`
-		Dirty      *bool  `json:"dirty"`
-	}{capacityMemory: memory, Variant: capacityVariant, Go: runtime.Version(), OS: runtime.GOOS, Arch: runtime.GOARCH, Clients: options.Clients, Processors: options.Procs, Duration: options.Duration.String(), Verified: verified.Load(), Errors: failures.Load()}
+		Variant             string          `json:"variant"`
+		Go                  string          `json:"go"`
+		OS                  string          `json:"os"`
+		Arch                string          `json:"arch"`
+		Clients             int             `json:"clients"`
+		Processors          int             `json:"processors"`
+		Duration            string          `json:"duration"`
+		Verified            uint64          `json:"verified"`
+		Errors              uint64          `json:"errors"`
+		Commit              string          `json:"commit"`
+		Dirty               *bool           `json:"dirty"`
+		P99                 int             `json:"p99_us"`
+		OriginConnections   int64           `json:"origin_connections"`
+		OriginIdleOverride  int             `json:"origin_idle_override"`
+		OriginOpenAfterLoad int64           `json:"origin_open_after_load"`
+		OriginOpenAfterIdle *int64          `json:"origin_open_after_idle,omitempty"`
+		AfterLoad           capacityMemory  `json:"after_load"`
+		AfterIdle           *capacityMemory `json:"after_idle,omitempty"`
+		CPUUser             int64           `json:"cpu_user_ns"`
+		CPUSystem           int64           `json:"cpu_system_ns"`
+	}{
+		capacityMemory:      memory,
+		Variant:             capacityVariant,
+		Go:                  runtime.Version(),
+		OS:                  runtime.GOOS,
+		Arch:                runtime.GOARCH,
+		Clients:             options.Clients,
+		Processors:          options.Procs,
+		Duration:            options.Duration.String(),
+		Verified:            verified.Load(),
+		Errors:              failures.Load(),
+		P99:                 latency.p99(verified.Load()),
+		OriginConnections:   origins.total.Load(),
+		OriginIdleOverride:  options.IdleConns,
+		OriginOpenAfterLoad: openAfterLoad,
+		OriginOpenAfterIdle: openAfterIdle,
+		AfterLoad:           afterLoad,
+		AfterIdle:           afterIdle,
+		CPUUser:             cmd.ProcessState.UserTime().Nanoseconds(),
+		CPUSystem:           cmd.ProcessState.SystemTime().Nanoseconds(),
+	}
 	result.Commit, result.Dirty = capacitySource()
 	data, err := json.MarshalIndent(result, "", "  ")
 	if err != nil {
@@ -338,8 +454,8 @@ func capacitySource() (string, *bool) {
 // TestNativeCapacityProfileSmoke verifies isolated collection with two clients in ordinary module checks.
 func TestNativeCapacityProfileSmoke(t *testing.T) {
 	output := t.TempDir()
-	runCapacityProfile(t, capacityOptions{output, 2, 25 * time.Millisecond, 2})
-	for _, name := range []string{"cpu.pprof", "heap.pprof"} {
+	runCapacityProfile(t, capacityOptions{output, 2, 25 * time.Millisecond, 2, 0, time.Millisecond})
+	for _, name := range []string{"cpu.pprof", "heap.pprof", "heap-after-load.pprof", "heap-after-idle.pprof"} {
 		f, err := os.Open(filepath.Join(output, name))
 		if err != nil {
 			t.Fatal(err)
@@ -361,28 +477,85 @@ func TestNativeCapacityProfileSmoke(t *testing.T) {
 	}
 	var result struct {
 		capacityMemory
-		Variant  string `json:"variant"`
-		Clients  int    `json:"clients"`
-		Verified uint64 `json:"verified"`
-		Errors   uint64 `json:"errors"`
+		Variant   string          `json:"variant"`
+		Clients   int             `json:"clients"`
+		Verified  uint64          `json:"verified"`
+		Errors    uint64          `json:"errors"`
+		P99       int             `json:"p99_us"`
+		AfterLoad capacityMemory  `json:"after_load"`
+		AfterIdle *capacityMemory `json:"after_idle"`
+		Origins   int64           `json:"origin_connections"`
+		Open      int64           `json:"origin_open_after_load"`
 	}
 	if err := json.Unmarshal(data, &result); err != nil {
 		t.Fatal(err)
 	}
-	if result.Variant != capacityVariant || result.Clients != 2 || result.Verified < 2 || result.Errors != 0 || result.HeapAlloc == 0 || result.StackInuse == 0 || result.RuntimeBytes < result.HeapInuse {
+	if result.Variant != capacityVariant || result.Clients != 2 || result.Verified < 2 || result.Errors != 0 || result.HeapAlloc == 0 || result.StackInuse == 0 || result.RuntimeBytes < result.HeapInuse || result.P99 <= 0 || result.P99 > 500000 {
 		t.Fatal(string(data))
+	}
+	if result.AfterLoad.HeapAlloc == 0 || result.AfterIdle == nil || result.AfterIdle.HeapAlloc == 0 || result.Origins < 1 || result.Open < 0 || result.Open > result.Origins {
+		t.Fatal("invalid idle snapshot", string(data))
+	}
+}
+
+// TestNativeCapacityOriginBudget bounds diagnostics without opening thousands of real sockets.
+func TestNativeCapacityOriginBudget(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	stats := capacityOriginStats{budget: 2, cancel: cancel}
+	stats.observe(nil, http.StateNew)
+	stats.observe(nil, http.StateActive)
+	stats.observe(nil, http.StateIdle)
+	stats.observe(nil, http.StateNew)
+	if ctx.Err() != nil || stats.open.Load() != 2 || stats.total.Load() != 2 {
+		t.Fatal("stopped below the origin budget")
+	}
+	stats.observe(nil, http.StateNew)
+	if ctx.Err() == nil || stats.open.Load() != 3 || stats.total.Load() != 3 {
+		t.Fatal("origin budget not enforced")
+	}
+	for range 3 {
+		stats.observe(nil, http.StateClosed)
+	}
+	if stats.open.Load() != 0 || stats.total.Load() != 3 {
+		t.Fatal("origin accounting changed on closure")
+	}
+}
+
+// TestNativeCapacityLatency checks nearest-rank selection and the driver's overflow bucket.
+func TestNativeCapacityLatency(t *testing.T) {
+	var latency capacityHistogram
+	if got := latency.p99(0); got != 0 {
+		t.Fatal("empty histogram", got)
+	}
+	for range 99 {
+		latency.record(10 * time.Microsecond)
+	}
+	latency.record(20 * time.Microsecond)
+	if got := latency.p99(100); got != 10 {
+		t.Fatal("nearest rank", got)
+	}
+	latency.record(time.Second)
+	if got := latency.p99(101); got != 20 {
+		t.Fatal("rounded rank", got)
+	}
+	if latency[500000].Load() != 1 {
+		t.Fatal("overflow bucket")
 	}
 }
 
 // TestNativeCapacityOptions rejects accidental overwrites and invalid load sizes before collection.
 func TestNativeCapacityOptions(t *testing.T) {
-	valid := capacityOptions{t.TempDir(), 2, time.Millisecond, 2}
+	valid := capacityOptions{t.TempDir(), 2, time.Millisecond, 2, 0, 0}
 	for _, options := range []capacityOptions{
-		{"", 2, time.Millisecond, 2},
-		{valid.Output, 0, time.Millisecond, 2},
-		{valid.Output, 2049, time.Millisecond, 2},
-		{valid.Output, 2, 0, 2},
-		{valid.Output, 2, time.Millisecond, 0},
+		{"", 2, time.Millisecond, 2, 0, 0},
+		{valid.Output, 0, time.Millisecond, 2, 0, 0},
+		{valid.Output, 2049, time.Millisecond, 2, 0, 0},
+		{valid.Output, 2, 0, 2, 0, 0},
+		{valid.Output, 2, time.Millisecond, 0, 0, 0},
+		{valid.Output, 2, time.Millisecond, 2, -1, 0},
+		{valid.Output, 2, time.Millisecond, 2, 2049, 0},
+		{valid.Output, 2, time.Millisecond, 2, 0, -1},
 	} {
 		if err := options.prepare(); err == nil {
 			t.Fatal("invalid options accepted", options)
@@ -390,6 +563,11 @@ func TestNativeCapacityOptions(t *testing.T) {
 	}
 	if err := valid.prepare(); err != nil {
 		t.Fatal(err)
+	}
+	withIdle := valid
+	withIdle.IdleConns = 128
+	if err := withIdle.prepare(); (capacityVariant == "native") != (err == nil) {
+		t.Fatal("invalid idle override policy", capacityVariant, err)
 	}
 	path := filepath.Join(valid.Output, "existing")
 	if err := os.WriteFile(path, []byte("preserve"), 0600); err != nil {
