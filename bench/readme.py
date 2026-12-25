@@ -36,7 +36,33 @@ def snapshot():
         "udp": "UDP echoes",
     }
     divider = "|---|---:|---:|---:|---:|"
-    lines = [row("Workload", NAMES.values()), divider]
+    lines = [
+        "### Mixed API and persistent HTTPS",
+        "",
+        "The pooled image skips header cleanup when no connection-specific fields are present. The [before and after comparison](bench/records/headers-after/comparison.md) uses 128 mixed API clients and 512 HTTPS clients. Each proxy ran twice for five seconds per workload, in opposite orders.",
+        "",
+        row("Metric", NAMES.values()),
+        divider,
+    ]
+    _, _, latest = report.load(ROOT / "records/headers-after")
+    current = report.group(latest)
+    for mode, name in (("api", "Mixed API"), ("tls", "HTTPS, 1 KiB")):
+        for field, unit in (("rate", "requests/s"), ("p99_us", "p99 (ms)")):
+            lines.append(
+                row(
+                    f"{name}, {unit}",
+                    [report.cell(current[mode, key], field) for key in NAMES],
+                )
+            )
+    lines += [
+        "",
+        "### Original comparison in operations per second",
+        "",
+        "This run predates the header, redirect and upstream buffer changes. The table shows medians from two trials in opposite proxy orders. Timed workloads ran for three seconds per trial. The fresh TLS test opened 15,000 connections per trial.",
+        "",
+        row("Workload", NAMES.values()),
+        divider,
+    ]
     for mode, label in labels.items():
         values = []
         for engine in NAMES:

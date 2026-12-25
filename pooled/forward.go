@@ -13,12 +13,39 @@ import (
 
 type hopHeaders interface {
 	PeekAll(string) [][]byte
+	PeekKeys() [][]byte
+	PeekTrailerKeys() [][]byte
 	Del(string)
+}
+
+// hopNames uses the canonical spelling returned by fasthttp, including Te for TE.
+var hopNames = []string{"Connection", "Proxy-Connection", "Keep-Alive", "Proxy-Authenticate", "Proxy-Authorization", "Te", "Upgrade"}
+
+// needsStripping avoids repeated normalization and deletion on persistent connections.
+// PeekKeys parses cookies and omits trailer values, so leave both to the full cleanup.
+func needsStripping(h hopHeaders) bool {
+	if len(h.PeekTrailerKeys()) != 0 {
+		return true
+	}
+	if req, ok := h.(*fasthttp.RequestHeader); ok && len(req.PeekAll("Cookie")) != 0 {
+		return true
+	}
+	for _, key := range h.PeekKeys() {
+		for _, name := range hopNames {
+			if string(key) == name {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // stripConnectionHeaders removes per-hop metadata before borrowing another connection.
 // fasthttp owns the transfer framing for streamed bodies.
 func stripConnectionHeaders(h hopHeaders) {
+	if !needsStripping(h) {
+		return
+	}
 	for _, v := range h.PeekAll("Connection") {
 		for token := range strings.SplitSeq(string(v), ",") {
 			if name := strings.TrimSpace(token); name != "" {
@@ -26,7 +53,7 @@ func stripConnectionHeaders(h hopHeaders) {
 			}
 		}
 	}
-	for _, name := range []string{"Connection", "Proxy-Connection", "Keep-Alive", "Proxy-Authenticate", "Proxy-Authorization", "TE", "Upgrade"} {
+	for _, name := range hopNames {
 		h.Del(name)
 	}
 }

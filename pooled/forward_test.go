@@ -132,3 +132,109 @@ func TestUpstreamWrites(t *testing.T) {
 		}
 	}
 }
+
+// BenchmarkStripConnectionHeaders measures both directions on a persistent connection.
+func BenchmarkStripConnectionHeaders(b *testing.B) {
+	var req fasthttp.RequestHeader
+	req.SetHost("example.com")
+	req.SetUserAgent("client")
+	req.Set("Accept", "application/json")
+	var resp fasthttp.ResponseHeader
+	resp.SetContentType("application/json")
+	resp.SetContentLength(1024)
+	resp.Set("Date", "Thu, 24 Dec 2026 00:00:00 GMT")
+	measure := func(b *testing.B) {
+		b.ReportAllocs()
+		for b.Loop() {
+			stripConnectionHeaders(&req)
+			stripConnectionHeaders(&resp)
+		}
+	}
+	b.Run("minimal", measure)
+	for _, key := range []string{"Accept-Encoding", "Accept-Language", "Cache-Control", "If-None-Match", "Referer", "X-Request-Id", "X-Trace-Id", "Authorization"} {
+		req.Set(key, "value")
+	}
+	for _, key := range []string{"Cache-Control", "Content-Language", "Etag", "Expires", "Last-Modified", "Vary", "X-Request-Id", "X-Trace-Id"} {
+		resp.Set(key, "value")
+	}
+	b.Run("additional", measure)
+}
+
+// TestStripConnectionHeaders exercises both header types, including fields with empty values.
+func TestStripConnectionHeaders(t *testing.T) {
+	type fields interface {
+		hopHeaders
+		Add(string, string)
+		SetConnectionClose()
+		ConnectionClose() bool
+		SetTrailer(string) error
+	}
+	for _, h := range []fields{new(fasthttp.RequestHeader), new(fasthttp.ResponseHeader)} {
+		h.Add("X-End", "keep")
+		stripConnectionHeaders(h)
+		if values := h.PeekAll("X-End"); len(values) != 1 || string(values[0]) != "keep" {
+			t.Fatalf("%T lost ordinary field", h)
+		}
+		h.Add("Connection", "X-One, , X-Two, x-THREE")
+		h.SetConnectionClose()
+		removed := []string{"X-One", "X-Two", "X-Three", "Proxy-Connection", "Keep-Alive", "Proxy-Authenticate", "Proxy-Authorization", "TE", "Upgrade"}
+		for _, key := range removed {
+			h.Add(key, "")
+			h.Add(key, "second")
+		}
+		stripConnectionHeaders(h)
+		for _, key := range append(removed, "Connection") {
+			if values := h.PeekAll(key); len(values) > 0 {
+				t.Errorf("%T retained %s: %q", h, key, values)
+			}
+		}
+		if h.ConnectionClose() {
+			t.Errorf("%T retained close", h)
+		}
+		if err := h.SetTrailer("X-Checksum"); err != nil {
+			t.Fatal(err)
+		}
+		h.Add("Keep-Alive", "timeout=5")
+		stripConnectionHeaders(h)
+		if len(h.PeekAll("Keep-Alive")) != 0 || len(h.PeekTrailerKeys()) != 1 || string(h.PeekTrailerKeys()[0]) != "X-Checksum" {
+			t.Errorf("%T trailer handling", h)
+		}
+		if v := h.PeekAll("X-End"); len(v) != 1 || string(v[0]) != "keep" {
+			t.Errorf("%T changed end-to-end header", h)
+		}
+	}
+}
+
+// TestIndependentHopHeaders catches a missed key even when no Connection field is present.
+func TestIndependentHopHeaders(t *testing.T) {
+	for _, name := range []string{"Proxy-Connection", "Keep-Alive", "Proxy-Authenticate", "Proxy-Authorization", "TE", "Upgrade"} {
+		var h fasthttp.ResponseHeader
+		h.Add(name, "")
+		h.Add(name, "value")
+		stripConnectionHeaders(&h)
+		if len(h.PeekAll(name)) != 0 {
+			t.Errorf("retained %s", name)
+		}
+	}
+}
+
+// TestWireConnectionHeaders checks separately parsed Connection lines and untouched cookie fields.
+func TestWireConnectionHeaders(t *testing.T) {
+	const raw = "GET / HTTP/1.1\r\nHost: example.com\r\nConnection: X-One\r\nConnection: x-two\r\nX-One: a\r\nX-Two: b\r\n\r\n"
+	var h fasthttp.RequestHeader
+	if err := h.Read(bufio.NewReader(bytes.NewBufferString(raw))); err != nil {
+		t.Fatal(err)
+	}
+	stripConnectionHeaders(&h)
+	if len(h.PeekAll("X-One")) != 0 || len(h.PeekAll("X-Two")) != 0 {
+		t.Fatal("retained connection field")
+	}
+	const cookies = "GET / HTTP/1.1\r\nHost: example.com\r\nCookie: a=b\r\nCookie: c=d\r\n\r\n"
+	if err := h.Read(bufio.NewReader(bytes.NewBufferString(cookies))); err != nil {
+		t.Fatal(err)
+	}
+	stripConnectionHeaders(&h)
+	if values := h.PeekAll("Cookie"); len(values) != 2 || string(values[0]) != "a=b" || string(values[1]) != "c=d" {
+		t.Fatalf("changed cookies %q", values)
+	}
+}

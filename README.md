@@ -173,11 +173,22 @@ Each registration replaces the project's previous managed set. An empty object r
 
 The **experimental pooled GoForj Ingress image** ran against Traefik 3.8.3, Caddy 2.11.9, and NGINX 1.30.9 on one Linux host. Each proxy had two CPUs and used the same backend. These short trials measure forwarding performance under the [selected workloads](bench/README.md#choose-a-workload). Production traffic may differ.
 
+<!-- benchmarks:start -->
+
+### Mixed API and persistent HTTPS
+
+The pooled image skips header cleanup when no connection-specific fields are present. The [before and after comparison](bench/records/headers-after/comparison.md) uses 128 mixed API clients and 512 HTTPS clients. Each proxy ran twice for five seconds per workload, in opposite orders.
+
+| Metric | GoForj | Traefik | Caddy | NGINX |
+|---|---:|---:|---:|---:|
+| Mixed API, requests/s | 139,796 | 57,680 | 41,755 | 136,474 |
+| Mixed API, p99 (ms) | 2.09 | 7.62 | 7.82 | 1.86 |
+| HTTPS, 1 KiB, requests/s | 112,685 | 50,431 | 38,054 | 114,987 |
+| HTTPS, 1 KiB, p99 (ms) | 6.30 | 21.69 | 23.59 | 5.18 |
+
 ### Original comparison in operations per second
 
-The original run predates the pooled redirect listener and larger upstream buffer. See the follow-up measurements below for those changes. Higher values are better. The table shows medians from two trials. The second trial reversed the proxy order. Timed workloads ran for three seconds per trial. The fresh TLS test opened 15,000 connections per trial.
-
-<!-- benchmarks:start -->
+This run predates the header, redirect and upstream buffer changes. The table shows medians from two trials in opposite proxy orders. Timed workloads ran for three seconds per trial. The fresh TLS test opened 15,000 connections per trial.
 
 | Workload | GoForj | Traefik | Caddy | NGINX |
 |---|---:|---:|---:|---:|
