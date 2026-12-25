@@ -1,0 +1,64 @@
+{
+  "commit": "1cee32a8139392821170580ab90e993ca16028bd",
+  "dirty": false,
+  "go": "go1.27.0",
+  "os": "darwin",
+  "arch": "arm64",
+  "clients": 512,
+  "results": [
+    {
+      "idle_limit": 512,
+      "round": 1,
+      "origin_connections": 512,
+      "p99_us": 318075
+    },
+    {
+      "idle_limit": 512,
+      "round": 2,
+      "origin_connections": 512,
+      "p99_us": 20739
+    },
+    {
+      "idle_limit": 512,
+      "round": 3,
+      "origin_connections": 512,
+      "p99_us": 14035
+    },
+    {
+      "idle_limit": 256,
+      "round": 1,
+      "origin_connections": 512,
+      "p99_us": 387797
+    },
+    {
+      "idle_limit": 256,
+      "round": 2,
+      "origin_connections": 768,
+      "p99_us": 55243
+    },
+    {
+      "idle_limit": 256,
+      "round": 3,
+      "origin_connections": 1024,
+      "p99_us": 50530
+    },
+    {
+      "idle_limit": 128,
+      "round": 1,
+      "origin_connections": 512,
+      "p99_us": 316874
+    },
+    {
+      "idle_limit": 128,
+      "round": 2,
+      "origin_connections": 896,
+      "p99_us": 47821
+    },
+    {
+      "idle_limit": 128,
+      "round": 3,
+      "origin_connections": 1280,
+      "p99_us": 48410
+    }
+  ]
+}

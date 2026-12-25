@@ -224,6 +224,8 @@ For a cumulative idle-cache measurement, run `TestNativeIdleFootprint` with `-ca
 
 The snapshot forces a garbage collection and includes profiling and test-process overhead. `p99_us` covers all verified round trips, including warmup and the forced collection, with the benchmark driver's 500 ms histogram cap. CPU time covers the proxy child's lifetime, including startup and any idle wait. These local diagnostics do not compare proxies. Instrumentation stays in test files, so production images remain unprofiled.
 
+See the [native idle connection experiment](experiments/README.md#idle-connections-in-native-go) for the four-proxy runs, burst timings and memory cost across four routes.
+
 ### Shared redirect workers
 
 On Linux, the pooled image uses the full fasthttp server for up to two open connections per Go processor. Additional connections share a parser and response buffers per worker for complete GET redirects to registered hosts. The worker parses each request with fasthttp and uses the same redirect handler as the full server. Each request checks the current route table. The configured header capacity, connection limit, read timeout and idle timeout still apply.

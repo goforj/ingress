@@ -342,6 +342,7 @@ In an [earlier test](bench/observations/tls2k-busy/report.md), the pooled listen
 | Question | Recorded evidence |
 |---|---|
 | How did the first four-proxy run compare? | [Original report and image digests](bench/observations/four-proxy/report.md) |
+| Why keep 128 idle connections per route in native Go? | [Burst latency, shared-host costs and the four-proxy comparison](bench/experiments/README.md#idle-connections-in-native-go) |
 | Why use an 8 KiB upstream buffer? | [Throughput and latency](bench/records/forward-8k/comparison.md) and [write counts](bench/records/api-writes-8k/comparison.md) |
 | How does handing off a buffered response affect large downloads? | [Response buffer comparison](bench/records/response-swap/comparison.md) |
 | How did recycling TLS writers affect memory? | [Buffer reuse comparison](bench/records/https-memory-reuse/comparison.md) |

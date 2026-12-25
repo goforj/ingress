@@ -1,0 +1,24 @@
+{
+  "commit": "1cee32a8139392821170580ab90e993ca16028bd",
+  "dirty": false,
+  "go": "go1.27.0",
+  "os": "darwin",
+  "arch": "arm64",
+  "clients": 512,
+  "results": [
+    {
+      "routes": 4,
+      "idle_limit": 128,
+      "open_origins": 512,
+      "heap_delta": 12927024,
+      "stack_delta": 12025856
+    },
+    {
+      "routes": 4,
+      "idle_limit": 512,
+      "open_origins": 2048,
+      "heap_delta": 43038880,
+      "stack_delta": 36503552
+    }
+  ]
+}
