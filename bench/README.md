@@ -160,6 +160,8 @@ Each row links to four seven-second trials per proxy on the same Linux host. TCP
 
 All three UDP proxies passed at 4 and 64 clients. At 256 clients, Traefik missed 1,373 checks, so the table withholds that rate. Stock Caddy has no raw TCP or UDP listener. The runner accepts up to 2,048 clients, which can exceed the proxy's [UDP session limit](../README.md#share-listeners-with-https).
 
+Four-client UDP rates varied between runs. The [same Go image](records/udp-queue-before/report.md) reached 159,340 echoes/s on a repeat. See [how we tested a shared UDP event loop](experiments/udp-ready/README.md) for both results, CPU costs and the tradeoff at one client.
+
 To isolate the cost of forwarding a datagram, run the [UDP benchmark](../internal/transport/udp_bench_test.go) on loopback.
 
 ```sh
