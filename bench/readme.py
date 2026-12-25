@@ -123,18 +123,16 @@ def snapshot():
         "",
         "### HTTP redirects with the pooled listener",
         "",
-        "The pooled listener returns the response writer to the pool after each redirect. At 512 clients, peak memory fell from 19.10 to 16.79 MiB and throughput fell 0.4%. [Shrinking each writer to 1 KiB](bench/records/redirect-512-writer/comparison.md) saved only 0.31 MiB in the same test.",
+        "On Linux, GoForj shares a fasthttp parser and response buffers per worker for complete GET redirects to registered hosts. Split requests, pipelining, bodies and certificate challenges use the full HTTP server. Both paths check current routes and retain the configured header limit.",
         "",
-        "Each cell shows **redirects/s, p99 latency (ms) and peak memory (MiB)**. The client checked the status and HTTPS destination for `GET /`. Each proxy had two CPUs and ran twice in opposite orders, for six seconds per trial at 64 clients and four seconds at the other loads.",
+        "Each cell shows **redirects/s, p99 latency (ms) and peak memory (MiB)**. The client checked the status and HTTPS destination for `GET /`. Each proxy had two CPUs. The 64-client and 512-client runs used clean baselines and four eight-second trials. The four-client check used two four-second trials. All runs alternated proxy order.",
         "",
         row("Persistent clients", NAMES.values()),
         divider,
     ]
     for clients in (4, 64, 512):
-        for variant, label in (
-            ("guarded", "Before"),
-            ("recycle", "After"),
-        ):
+        baseline = "recycle" if clients == 4 else "clean"
+        for variant, label in ((baseline, "Before"), ("shared", "Shared workers")):
             record = f"redirect-{clients}-{variant}"
             _, _, samples = report.load(ROOT / "records" / record)
             groups = report.group(samples)
@@ -147,16 +145,11 @@ def snapshot():
                         for field in ("rate", "p99_us", "peak_bytes")
                     )
                 )
-            lines.append(
-                row(
-                    f"[{clients}, {label}](bench/records/{record}/comparison.md)", cells
-                )
-            )
+            document = "report.md" if variant == baseline else "comparison.md"
+            lines.append(row(f"[{clients}, {label}](bench/records/{record}/{document})", cells))
     lines += [
         "",
-        "Both runs used the [same scheduling rule](bench/README.md#redirect-scheduling). The listener yields between requests when it has more than two connections per Go processor. Idle connections count toward that limit.",
-        "",
-        "[Profile memory under load](bench/README.md#profile-memory-under-load) · [Linux read and write counts](bench/records/redirect-recycle-profile/comparison.md) · [Earlier handler change](bench/records/plain-scratch/comparison.md) · [20-second trials](bench/records/redirect-sustained/report.md) · [Longer paths and queries](bench/README.md#check-buffer-reuse)",
+        "[Reproduce the worker comparison](bench/README.md#shared-redirect-workers) · [Earlier writer reuse](bench/records/redirect-512-recycle/comparison.md) · [Scheduling comparison](bench/README.md#redirect-scheduling) · [Profile memory under load](bench/README.md#profile-memory-under-load)",
         "",
         "### Mixed API and HTTPS with a larger upstream buffer",
         "",

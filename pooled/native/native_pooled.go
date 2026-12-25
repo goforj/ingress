@@ -112,7 +112,14 @@ func (e *edge) tlsService(s *http.Server) (func() error, func(context.Context) e
 // redirectService keeps the management listener separate from the pooled public listener.
 func (e *edge) redirectService(s *http.Server) (func() error, func(context.Context) error) {
 	f := e.redirectServer(s)
-	return func() error { return f.ListenAndServe(s.Addr) }, f.ShutdownWithContext
+	start := func() error {
+		l, err := net.Listen("tcp4", s.Addr)
+		if err != nil {
+			return err
+		}
+		return pooled.ServeRedirects(f, l, e.tryRedirect)
+	}
+	return start, f.ShutdownWithContext
 }
 
 // redirectServer shares the public listener between redirects and certificate challenges.
@@ -136,45 +143,52 @@ func (e *edge) redirectServer(s *http.Server) *fasthttp.Server {
 func (e *edge) redirectHandler(plain http.Handler) fasthttp.RequestHandler {
 	fallback := fasthttpadaptor.NewFastHTTPHandler(plain)
 	return func(ctx *fasthttp.RequestCtx) {
-		target := ctx.Request.Header.RequestURI()
-		path, query, _ := bytes.Cut(target, []byte("?"))
-		if !simplePath(path) || !asciiQuery(query) || bytes.HasPrefix(path, []byte("/.well-known/acme-challenge/")) {
-			if _, err := url.ParseRequestURI(string(target)); err != nil {
-				ctx.Error("Bad Request", http.StatusBadRequest)
-				return
-			}
-			fallback(ctx)
+		if e.tryRedirect(&ctx.Request.Header, &ctx.Response) {
 			return
 		}
-		hosts := e.current.Load().hosts
-		host := ctx.Request.Header.Host()
+		if _, err := url.ParseRequestURI(string(ctx.Request.Header.RequestURI())); err != nil {
+			ctx.Error("Bad Request", http.StatusBadRequest)
+			return
+		}
+		fallback(ctx)
+	}
+}
+
+// tryRedirect handles only local redirects that need no certificate or backend I/O.
+func (e *edge) tryRedirect(h *fasthttp.RequestHeader, resp *fasthttp.Response) bool {
+	target := h.RequestURI()
+	path, query, _ := bytes.Cut(target, []byte("?"))
+	if !simplePath(path) || !asciiQuery(query) || bytes.HasPrefix(path, []byte("/.well-known/acme-challenge/")) {
+		return false
+	}
+	hosts := e.current.Load().hosts
+	host := h.Host()
+	if hosts[string(host)] == nil {
+		host = []byte(hostName(string(host)))
 		if hosts[string(host)] == nil {
-			host = []byte(hostName(string(host)))
-			if hosts[string(host)] == nil {
-				fallback(ctx)
-				return
-			}
-		}
-		// SetBytesV copies the location, so the scratch space can also escape the link.
-		var buf [512]byte
-		location := append(buf[:0], "https://"...)
-		location = append(location, host...)
-		location = append(location, target...)
-		ctx.SetStatusCode(http.StatusPermanentRedirect)
-		ctx.Response.Header.SetBytesV("Location", location)
-		if ctx.IsGet() || ctx.IsHead() {
-			ctx.SetContentType("text/html; charset=utf-8")
-		}
-		if ctx.IsGet() {
-			ctx.WriteString(`<a href="`)
-			if len(query) == 0 {
-				ctx.Write(location)
-			} else {
-				ctx.Write(fasthttp.AppendHTMLEscapeBytes(buf[:0], ctx.Response.Header.Peek("Location")))
-			}
-			ctx.WriteString("\">Permanent Redirect</a>.\n\n")
+			return false
 		}
 	}
+	// SetBytesV copies the location, so the scratch space can also escape the link.
+	var buf [512]byte
+	location := append(buf[:0], "https://"...)
+	location = append(location, host...)
+	location = append(location, target...)
+	resp.SetStatusCode(http.StatusPermanentRedirect)
+	resp.Header.SetBytesV("Location", location)
+	if h.IsGet() || h.IsHead() {
+		resp.Header.SetContentType("text/html; charset=utf-8")
+	}
+	if h.IsGet() {
+		resp.AppendBodyString(`<a href="`)
+		if len(query) == 0 {
+			resp.AppendBody(location)
+		} else {
+			resp.AppendBody(fasthttp.AppendHTMLEscapeBytes(buf[:0], resp.Header.Peek("Location")))
+		}
+		resp.AppendBodyString("\">Permanent Redirect</a>.\n\n")
+	}
+	return true
 }
 
 // simplePath limits direct HTML output to unreserved URL characters and slashes.

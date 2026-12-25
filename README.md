@@ -236,22 +236,20 @@ The client used 512 persistent TLS 1.3 connections to fetch 1 KiB responses over
 
 ### HTTP redirects with the pooled listener
 
-The pooled listener returns the response writer to the pool after each redirect. At 512 clients, peak memory fell from 19.10 to 16.79 MiB and throughput fell 0.4%. [Shrinking each writer to 1 KiB](bench/records/redirect-512-writer/comparison.md) saved only 0.31 MiB in the same test.
+On Linux, GoForj shares a fasthttp parser and response buffers per worker for complete GET redirects to registered hosts. Split requests, pipelining, bodies and certificate challenges use the full HTTP server. Both paths check current routes and retain the configured header limit.
 
-Each cell shows **redirects/s, p99 latency (ms) and peak memory (MiB)**. The client checked the status and HTTPS destination for `GET /`. Each proxy had two CPUs and ran twice in opposite orders, for six seconds per trial at 64 clients and four seconds at the other loads.
+Each cell shows **redirects/s, p99 latency (ms) and peak memory (MiB)**. The client checked the status and HTTPS destination for `GET /`. Each proxy had two CPUs. The 64-client and 512-client runs used clean baselines and four eight-second trials. The four-client check used two four-second trials. All runs alternated proxy order.
 
 | Persistent clients | GoForj | Traefik | Caddy | NGINX |
 |---|---:|---:|---:|---:|
-| [4, Before](bench/records/redirect-4-guarded/comparison.md) | 226,914 / 0.04 / 7.69 | 131,792 / 0.13 / 39.40 | 138,825 / 0.13 / 22.97 | 256,665 / 0.04 / 5.12 |
-| [4, After](bench/records/redirect-4-recycle/comparison.md) | 226,293 / 0.04 / 7.41 | 133,682 / 0.13 / 39.88 | 136,580 / 0.13 / 24.40 | 264,062 / 0.04 / 4.91 |
-| [64, Before](bench/records/redirect-64-guarded/comparison.md) | 392,749 / 0.27 / 8.78 | 147,305 / 1.85 / 42.70 | 149,682 / 1.89 / 24.25 | 411,074 / 0.23 / 5.90 |
-| [64, After](bench/records/redirect-64-recycle/comparison.md) | 385,953 / 0.25 / 8.66 | 146,488 / 1.87 / 43.49 | 150,832 / 1.87 / 23.72 | 410,107 / 0.24 / 5.87 |
-| [512, Before](bench/records/redirect-512-guarded/comparison.md) | 390,470 / 1.94 / 19.10 | 132,624 / 10.04 / 63.50 | 150,444 / 6.67 / 38.20 | 397,802 / 1.78 / 9.57 |
-| [512, After](bench/records/redirect-512-recycle/comparison.md) | 388,929 / 1.83 / 16.79 | 132,239 / 10.20 / 63.15 | 151,449 / 6.66 / 37.82 | 401,541 / 1.75 / 9.67 |
+| [4, Before](bench/records/redirect-4-recycle/report.md) | 226,293 / 0.04 / 7.41 | 133,682 / 0.13 / 39.88 | 136,580 / 0.13 / 24.40 | 264,062 / 0.04 / 4.91 |
+| [4, Shared workers](bench/records/redirect-4-shared/comparison.md) | 287,614 / 0.03 / 7.70 | 134,021 / 0.12 / 40.44 | 138,516 / 0.13 / 24.89 | 266,705 / 0.03 / 5.12 |
+| [64, Before](bench/records/redirect-64-clean/report.md) | 384,673 / 0.27 / 8.68 | 147,005 / 1.86 / 47.00 | 150,051 / 1.88 / 24.76 | 412,471 / 0.21 / 6.20 |
+| [64, Shared workers](bench/records/redirect-64-shared/comparison.md) | 451,306 / 0.28 / 8.88 | 148,445 / 1.83 / 42.99 | 150,330 / 1.87 / 24.62 | 410,667 / 0.21 / 5.89 |
+| [512, Before](bench/records/redirect-512-clean/report.md) | 391,319 / 1.84 / 17.00 | 132,596 / 10.11 / 66.20 | 151,167 / 6.66 / 39.75 | 402,533 / 1.75 / 9.59 |
+| [512, Shared workers](bench/records/redirect-512-shared/comparison.md) | 457,625 / 1.74 / 12.50 | 132,880 / 10.01 / 67.48 | 151,311 / 6.58 / 37.93 | 403,202 / 1.78 / 9.69 |
 
-Both runs used the [same scheduling rule](bench/README.md#redirect-scheduling). The listener yields between requests when it has more than two connections per Go processor. Idle connections count toward that limit.
-
-[Profile memory under load](bench/README.md#profile-memory-under-load) · [Linux read and write counts](bench/records/redirect-recycle-profile/comparison.md) · [Earlier handler change](bench/records/plain-scratch/comparison.md) · [20-second trials](bench/records/redirect-sustained/report.md) · [Longer paths and queries](bench/README.md#check-buffer-reuse)
+[Reproduce the worker comparison](bench/README.md#shared-redirect-workers) · [Earlier writer reuse](bench/records/redirect-512-recycle/comparison.md) · [Scheduling comparison](bench/README.md#redirect-scheduling) · [Profile memory under load](bench/README.md#profile-memory-under-load)
 
 ### Mixed API and HTTPS with a larger upstream buffer
 

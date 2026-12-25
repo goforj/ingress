@@ -143,9 +143,24 @@ The [512-client snapshot](records/redirect-512-heap/report.md#go-memory-snapshot
 
 The forced collection and profiling work affect timing, allocations and peak memory. Use an unprofiled run to compare proxies. Named records keep the memory totals and omit both binary profiles. To capture fresh profiles with the recorded settings, run `./bench/run --host docker@lab --compare bench/records/redirect-512-heap`. CPU profiles from before the probe changed still replay offline. Record a new baseline for live CPU comparisons when the workload digest changes.
 
+### Shared redirect workers
+
+On Linux, the pooled image shares a fasthttp parser and response buffers per worker for complete GET redirects to registered hosts. The worker parses each request with fasthttp and uses the same redirect handler as the full server. Each request checks the current route table. The configured header capacity, connection limit, read timeout and idle timeout still apply.
+
+Split requests, pipelining, request bodies, unknown hosts and certificate challenges move to the full server with their original bytes. A blocked response writer finishes independently before the socket returns to a worker. Shutdown waits for those writes and for active requests delegated to the full server.
+
+The [64-client comparison](records/redirect-64-shared/comparison.md) and [512-client comparison](records/redirect-512-shared/comparison.md) each used four eight-second trials. The clean baselines ran on the same host. A [four-client check](records/redirect-4-shared/comparison.md) used two four-second trials against the earlier writer-reuse baseline. The README includes throughput, p99 and peak memory for all four proxies side by side. To repeat either comparison with a clean baseline, use its record.
+
+```sh
+./bench/run --host docker@lab --compare bench/records/redirect-64-clean
+./bench/run --host docker@lab --compare bench/records/redirect-512-clean
+```
+
+Other operating systems use the full pooled server for every redirect. The standard Go image and default NGINX image keep their existing HTTP listeners.
+
 ### Redirect buffers
 
-The pooled listener recycles its response writer before yielding to other connections. A separate experiment kept a smaller writer per client. Compare the two changes against the same baseline on the two-CPU proxy.
+Before the shared workers, the pooled listener recycled its response writer before yielding to other connections. A separate experiment kept a smaller writer per client. Compare the two changes against the same baseline on the two-CPU proxy.
 
 | Clients | Original writer | 1 KiB writer | Recycled writer |
 |---:|---|---|---|
@@ -168,7 +183,7 @@ Two further experiments at 512 clients kept the same request header limit. Neith
 
 ### Redirect scheduling
 
-The listener yields when the number of open connections exceeds twice the value of `GOMAXPROCS` at startup. This includes idle connections.
+The full pooled server yields when its number of open connections exceeds twice the value of `GOMAXPROCS` at startup. This includes its idle connections. On Linux, this applies to delegated connections. Shared redirect workers use readiness events instead.
 
 The [4-client](records/redirect-4-yield/comparison.md), [64-client](records/redirect-64-yield/comparison.md) and [512-client](records/redirect-512-yield/comparison.md) experiments yielded after every response. That cost 7.4% throughput at four clients. To compare the current listener against the version before both scheduling and buffer changes, use the earlier baseline.
 

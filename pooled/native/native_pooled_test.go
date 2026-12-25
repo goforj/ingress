@@ -19,7 +19,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/goforj/ingress/pooled"
 	"github.com/valyala/fasthttp"
+	"golang.org/x/crypto/acme/autocert"
 	"golang.org/x/net/websocket"
 )
 
@@ -456,4 +458,71 @@ func checkRedirectSequence(t *testing.T, client net.Conn, pipeline bool) {
 			}
 		}
 	}
+}
+
+// TestPooledHTTPChallenge preserves HTTP-01 cache responses and ownership across a live route reload.
+func TestPooledHTTPChallenge(t *testing.T) {
+	e := new(edge)
+	routes := []route{{Project: "app", Domain: "example.com", Upstream: "app:3000"}}
+	if err := e.publish(routes); err != nil {
+		t.Fatal(err)
+	}
+	cache := autocert.DirCache(t.TempDir())
+	if err := cache.Put(context.Background(), "test-token+http-01", []byte("test-key-authorization")); err != nil {
+		t.Fatal(err)
+	}
+	manager := &autocert.Manager{Cache: cache, HostPolicy: e.allow}
+	f := e.redirectServer(&http.Server{Handler: manager.HTTPHandler(e), ReadHeaderTimeout: time.Second})
+	l, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() { done <- pooled.ServeRedirects(f, l, e.tryRedirect) }()
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		if err := f.ShutdownWithContext(ctx); err != nil {
+			t.Error(err)
+		}
+		if err := <-done; err != nil {
+			t.Error(err)
+		}
+	})
+	c, err := net.Dial("tcp4", l.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	c.SetDeadline(time.Now().Add(3 * time.Second))
+	r := bufio.NewReader(c)
+	request := func(path string, status int, body string) {
+		t.Helper()
+		if _, err := io.WriteString(c, "GET "+path+" HTTP/1.1\r\nHost: example.com\r\n\r\n"); err != nil {
+			t.Fatal(err)
+		}
+		resp, err := http.ReadResponse(r, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		if err != nil || resp.StatusCode != status || string(got) != body {
+			t.Fatalf("%s returned %d %q, error %v", path, resp.StatusCode, got, err)
+		}
+	}
+	request("/first", 308, "<a href=\"https://example.com/first\">Permanent Redirect</a>.\n\n")
+	if err := e.publish(nil); err != nil {
+		t.Fatal(err)
+	}
+	request("/removed", 404, "404 page not found\n")
+	if err := e.publish(routes); err != nil {
+		t.Fatal(err)
+	}
+	request("/restored", 308, "<a href=\"https://example.com/restored\">Permanent Redirect</a>.\n\n")
+	request("/.well-known/acme-challenge/test-token", 200, "test-key-authorization")
+	if err := e.publish(nil); err != nil {
+		t.Fatal(err)
+	}
+	request("/.well-known/acme-challenge/test-token", 403, "unregistered domain\n")
 }
