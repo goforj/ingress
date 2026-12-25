@@ -36,7 +36,7 @@ func TestNativeRouteSwap(t *testing.T) {
 	}))
 	defer next.Close()
 	var e edge
-	r := route{"shop", "shop.example.com", "shop-web:3000"}
+	r := route{Project: "shop", Domain: "shop.example.com", Upstream: "shop-web:3000"}
 	publish := func(addr string) {
 		if err := e.publish([]route{r}); err != nil {
 			t.Fatal(err)
@@ -84,7 +84,7 @@ func TestNativeRouteSwap(t *testing.T) {
 // TestNativeHosts limits redirects, forwarding and certificate requests to the active domain.
 func TestNativeHosts(t *testing.T) {
 	var e edge
-	if err := e.publish([]route{{"shop", "shop.example.com", "shop-web:3000"}}); err != nil {
+	if err := e.publish([]route{{Project: "shop", Domain: "shop.example.com", Upstream: "shop-web:3000"}}); err != nil {
 		t.Fatal(err)
 	}
 	cfg, handler, err := e.certificates()
@@ -137,7 +137,7 @@ func TestNativeShutdown(t *testing.T) {
 	addr := make(chan string, 1)
 	srv.BaseContext = func(l net.Listener) context.Context { addr <- l.Addr().String(); return context.Background() }
 	done := make(chan error, 1)
-	go func() { done <- runServers(ctx, []*http.Server{srv}) }()
+	go func() { done <- new(edge).runServers(ctx, []*http.Server{srv}) }()
 	var host string
 	select {
 	case host = <-addr:

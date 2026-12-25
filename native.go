@@ -32,6 +32,7 @@ type snapshot struct {
 }
 
 type edge struct {
+	ports   ports
 	current atomic.Pointer[snapshot]
 	reload  sync.Mutex
 }
@@ -57,7 +58,12 @@ func (e *edge) publish(routes []route) error {
 	}
 	next := &snapshot{version: version, hosts: make(map[string]*httputil.ReverseProxy, len(routes))}
 	pool := new(buffers)
+	listeners := make(map[string]string)
 	for _, r := range routes {
+		if r.Listen != "" {
+			listeners[r.Listen] = r.Upstream
+			continue
+		}
 		transport := http.DefaultTransport.(*http.Transport).Clone()
 		transport.Proxy = nil
 		transport.MaxIdleConnsPerHost = 128
@@ -76,6 +82,9 @@ func (e *edge) publish(routes []route) error {
 			h.Set("X-Forwarded-Port", "443")
 			h.Set("X-Forwarded-Proto", "https")
 		}}
+	}
+	if err := e.ports.apply(listeners); err != nil {
+		return err
 	}
 	if old := e.current.Swap(next); old != nil {
 		for _, proxy := range old.hosts {
@@ -184,11 +193,11 @@ func serveNative(routes []route) error {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT, syscall.SIGQUIT)
 	defer stop()
-	return runServers(ctx, servers)
+	return e.runServers(ctx, servers)
 }
 
 // runServers stops accepting traffic on every listener before waiting for active requests.
-func runServers(ctx context.Context, servers []*http.Server) error {
+func (e *edge) runServers(ctx context.Context, servers []*http.Server) error {
 	failures := make(chan error, len(servers))
 	for _, s := range servers {
 		s.ReadHeaderTimeout = 10 * time.Second
@@ -212,6 +221,7 @@ func runServers(ctx context.Context, servers []*http.Server) error {
 	for _, s := range servers {
 		go func() { done <- s.Shutdown(drain) }()
 	}
+	e.drain(drain)
 	for range servers {
 		failure = errors.Join(failure, <-done)
 	}

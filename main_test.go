@@ -9,8 +9,8 @@ import (
 
 // TestOwnership protects other Projects and disallows stale deletion after a rename.
 func TestOwnership(t *testing.T) {
-	a := route{"shop", "shop.example.com", "shop-web:3000"}
-	b := route{"billing", "billing.example.com", "billing-web:3001"}
+	a := route{Project: "shop", Domain: "shop.example.com", Upstream: "shop-web:3000"}
+	b := route{Project: "billing", Domain: "billing.example.com", Upstream: "billing-web:3001"}
 	old := []route{a, b}
 	for _, remove := range []bool{false, true} {
 		conflict := b
@@ -39,12 +39,12 @@ func TestOwnership(t *testing.T) {
 // TestInput confines the rendered configuration to literal service names and valid hosts.
 func TestInput(t *testing.T) {
 	for _, bad := range []route{
-		{"", "test.example", "app:80"}, {"a/b", "test.example", "app:80"},
-		{"a", "localhost", "app:80"}, {"a", "127.0.0.1", "app:80"}, {"a", "*.test", "app:80"},
-		{"a", "a.\nfoo", "app:80"}, {"a", "test.example", "app;:80"},
-		{"a", "test.example", "app:0"}, {"a", "test.example", "app:65536"},
-		{"a", "test.example", "app:+80"}, {"a", "test.example", "localhost:80"},
-		{"a", "test.example", "app"}, {"a", "test.example", "app:hi"},
+		{Project: "", Domain: "test.example", Upstream: "app:80"}, {Project: "a/b", Domain: "test.example", Upstream: "app:80"},
+		{Project: "a", Domain: "localhost", Upstream: "app:80"}, {Project: "a", Domain: "127.0.0.1", Upstream: "app:80"}, {Project: "a", Domain: "*.test", Upstream: "app:80"},
+		{Project: "a", Domain: "a.\nfoo", Upstream: "app:80"}, {Project: "a", Domain: "test.example", Upstream: "app;:80"},
+		{Project: "a", Domain: "test.example", Upstream: "app:0"}, {Project: "a", Domain: "test.example", Upstream: "app:65536"},
+		{Project: "a", Domain: "test.example", Upstream: "app:+80"}, {Project: "a", Domain: "test.example", Upstream: "localhost:80"},
+		{Project: "a", Domain: "test.example", Upstream: "app"}, {Project: "a", Domain: "test.example", Upstream: "app:hi"},
 	} {
 		if _, err := change(nil, bad, false); err == nil {
 			t.Fatal(bad)
@@ -69,8 +69,8 @@ func TestInput(t *testing.T) {
 // TestSnapshot verifies that route order cannot trigger a reload or lose an owner's data.
 func TestSnapshot(t *testing.T) {
 	t.Setenv("INGRESS_ACME_DIRECTORY", "")
-	a := route{"shop", "shop.example.com", "shop-web:3000"}
-	b := route{"billing", "billing.example.com", "billing-web:3001"}
+	a := route{Project: "shop", Domain: "shop.example.com", Upstream: "shop-web:3000"}
+	b := route{Project: "billing", Domain: "billing.example.com", Upstream: "billing-web:3001"}
 	data, id, err := render([]route{a, b})
 	if err != nil {
 		t.Fatal(err)

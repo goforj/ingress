@@ -1,4 +1,4 @@
-package main
+package transport
 
 import (
 	"bytes"
@@ -24,12 +24,12 @@ func TestUDPReplacement(t *testing.T) {
 		t.Cleanup(func() { c.Close() })
 		return c
 	}
-	r := relay{front: listen(), clients: make(map[netip.AddrPort]*session)}
+	r := UDP{front: listen(), clients: make(map[netip.AddrPort]*session)}
 	clients := []*net.UDPConn{listen(), listen()}
 	done := make(chan error, 1)
-	go func() { done <- r.serveUDP() }()
+	go func() { done <- r.Serve() }()
 	for _, server := range []*net.UDPConn{listen(), listen()} {
-		r.update(server.LocalAddr().(*net.UDPAddr).AddrPort())
+		r.Update(server.LocalAddr().(*net.UDPAddr).AddrPort())
 		buf := make([]byte, 65535)
 		for i := range 150 {
 			client := clients[i%2]
@@ -54,7 +54,7 @@ func TestUDPReplacement(t *testing.T) {
 	}
 	r.front.Close()
 	<-done
-	r.update(r.front.LocalAddr().(*net.UDPAddr).AddrPort())
+	r.Update(r.front.LocalAddr().(*net.UDPAddr).AddrPort())
 }
 
 // TestHalfClose checks protocols where the backend replies only after request EOF.
@@ -79,7 +79,7 @@ func TestHalfClose(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	go tunnel(in, backend.Addr().(*net.TCPAddr).AddrPort())
+	go Tunnel(in, backend.Addr().String())
 	server, err := backend.AcceptTCP()
 	if err != nil {
 		t.Fatal(err)
@@ -110,10 +110,10 @@ func TestIdleSessionRecovery(t *testing.T) {
 		return c
 	}
 	server, client := listen(), listen()
-	r := relay{front: listen(), clients: make(map[netip.AddrPort]*session)}
-	r.update(server.LocalAddr().(*net.UDPAddr).AddrPort())
+	r := UDP{front: listen(), clients: make(map[netip.AddrPort]*session)}
+	r.Update(server.LocalAddr().(*net.UDPAddr).AddrPort())
 	src := client.LocalAddr().(*net.UDPAddr).AddrPort()
-	defer r.update(src)
+	defer r.Update(src)
 	for i := 0; i < 2; i++ {
 		r.send(src, []byte{byte(i)})
 		var data [1]byte
@@ -144,5 +144,23 @@ func TestIdleSessionRecovery(t *testing.T) {
 				time.Sleep(10 * time.Millisecond)
 			}
 		}
+	}
+}
+
+// TestSessionLimit prevents unbounded upstream sockets when the client table is full.
+func TestSessionLimit(t *testing.T) {
+	r := NewUDP(nil)
+	src := netip.MustParseAddrPort("127.0.0.1:15000")
+	r.send(src, []byte("unresolved"))
+	if len(r.clients) != 0 {
+		t.Fatal("allocated a session without a target")
+	}
+	r.Update(netip.MustParseAddrPort("127.0.0.1:7000"))
+	for i := 1; i <= maxSessions; i++ {
+		r.clients[netip.AddrPortFrom(src.Addr(), uint16(i))] = &session{}
+	}
+	r.send(src, []byte("full"))
+	if len(r.clients) != maxSessions || r.clients[src] != nil {
+		t.Fatal("exceeded the session limit")
 	}
 }

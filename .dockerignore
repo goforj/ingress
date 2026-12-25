@@ -2,3 +2,6 @@
 !go.mod
 !*.go
 !go.sum
+!internal/
+!internal/transport/
+!internal/transport/*.go

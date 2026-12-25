@@ -18,11 +18,12 @@ import (
 const configPath = "/data/nginx.conf"
 const defaultIssuer = "https://acme-v02.api.letsencrypt.org/directory"
 
-// route binds a Project to its single public hostname and private Docker alias.
+// route binds a Project hostname or transport listener to a private Docker alias.
 type route struct {
 	Project  string `json:"project"`
-	Domain   string `json:"domain"`
+	Domain   string `json:"domain,omitempty"`
 	Upstream string `json:"upstream"`
+	Listen   string `json:"listen,omitempty"`
 }
 
 var label = regexp.MustCompile("^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$")
@@ -42,13 +43,35 @@ func domain(s string) bool {
 	return true
 }
 
-// validate restricts upstream destinations to a Docker service name and TCP port.
-func (r route) validate() error {
+// validateKey applies the same ownership checks to registration and removal.
+func (r route) validateKey() error {
 	if !name.MatchString(r.Project) {
 		return errors.New("provide a lowercase --project name")
 	}
+	if r.Listen != "" {
+		if !native() {
+			return errors.New("--listen requires native Go ingress")
+		}
+		proto, port, _ := strings.Cut(r.Listen, ":")
+		n, err := strconv.Atoi(port)
+		if r.Domain != "" || (proto != "tcp" && proto != "udp") || err != nil || n < 1 || n > 65535 || strconv.Itoa(n) != port {
+			return errors.New("use either --domain NAME or --listen tcp:PORT or udp:PORT")
+		}
+		if proto == "tcp" && (n == 80 || n == 443 || n == 18081) {
+			return fmt.Errorf("%s is reserved by ingress", r.Listen)
+		}
+		return nil
+	}
 	if !domain(r.Domain) {
 		return errors.New("provide a DNS name with --domain")
+	}
+	return nil
+}
+
+// validate restricts destinations to Docker aliases with a canonical port.
+func (r route) validate() error {
+	if err := r.validateKey(); err != nil {
+		return err
 	}
 	host, port, err := net.SplitHostPort(r.Upstream)
 	n, e := strconv.Atoi(port)
@@ -71,22 +94,33 @@ func issuer() (string, error) {
 	return raw, nil
 }
 
-// change keeps domain reservations unique and requires both identifiers for removal.
-func change(routes []route, r route, remove bool) ([]route, error) {
-	if !name.MatchString(r.Project) || !domain(r.Domain) {
-		return nil, errors.New("provide --project and --domain")
+// key distinguishes a public hostname from each protocol and port pair.
+func (r route) key() string {
+	if r.Listen != "" {
+		return r.Listen
 	}
-	if !remove {
-		if err := r.validate(); err != nil {
+	return r.Domain
+}
+
+// change keeps one hostname per Project and reserves each transport listener independently.
+func change(routes []route, r route, remove bool) ([]route, error) {
+	if remove {
+		if err := r.validateKey(); err != nil {
 			return nil, err
 		}
+	} else if err := r.validate(); err != nil {
+		return nil, err
 	}
 	next := make([]route, 0, len(routes)+1)
 	for _, old := range routes {
-		if old.Domain == r.Domain && old.Project != r.Project {
-			return nil, fmt.Errorf("%s is already routed by %s", old.Domain, old.Project)
+		if old.Listen != r.Listen {
+			next = append(next, old)
+			continue
 		}
 		if old.Project != r.Project {
+			if old.Domain == r.Domain {
+				return nil, fmt.Errorf("%s is already routed by %s", r.key(), old.Project)
+			}
 			next = append(next, old)
 			continue
 		}
@@ -109,6 +143,7 @@ func run(args []string) error {
 	flags := flag.NewFlagSet(action, flag.ContinueOnError)
 	var r route
 	flags.StringVar(&r.Project, "project", "", "Project that owns the route")
+	flags.StringVar(&r.Listen, "listen", "", "native listener, tcp:PORT or udp:PORT")
 	flags.StringVar(&r.Domain, "domain", "", "public DNS name")
 	flags.StringVar(&r.Upstream, "upstream", "", "Docker alias and port")
 	if err := flags.Parse(args[1:]); err != nil {
@@ -147,7 +182,14 @@ func run(args []string) error {
 		return err
 	}
 	if action == "register" {
-		conn, err := net.DialTimeout("tcp", r.Upstream, 3*time.Second)
+		network := "tcp"
+		if strings.HasPrefix(r.Listen, "tcp:") {
+			network = "tcp4"
+		}
+		if strings.HasPrefix(r.Listen, "udp:") {
+			network = "udp4"
+		}
+		conn, err := net.DialTimeout(network, r.Upstream, 3*time.Second)
 		if err != nil {
 			return fmt.Errorf("upstream unreachable: %w", err)
 		}

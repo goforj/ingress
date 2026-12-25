@@ -75,7 +75,36 @@ Use a trusted build. The CLI uses the local image in place of the verified relea
 
 The native server uses Go's HTTP reverse proxy for HTTP/1.1 and HTTP/2 clients. It starts ACME issuance on the first TLS handshake for a registered name and stores certificates under `/data/go-acme`. The first connection may need a retry. During a route update, active requests finish on their current upstream. On shutdown the server allows up to 30 seconds for HTTP requests to finish. Upgraded connections such as WebSockets must reconnect after a restart.
 
-The [transport benchmark](bench/records/tcp-pooled/comparison.md) measures a separate TCP relay. The HTTP benchmark uses a separate fasthttp implementation. Neither measures the deployable Go image. Raw TCP and UDP listeners remain experimental lab code.
+## Forward TCP and UDP
+
+Use the native Go image. Docker must publish each protocol and port when the container starts. For a fresh host that also needs HTTPS, create the shared container once before the first deployment.
+
+```sh
+docker run -d --name forj-ingress --restart unless-stopped --stop-timeout 35 \
+  --label dev.goforj.proxy=go-v1 -v forj-ingress-data:/data \
+  -p 80:80 -p 443:443 -p 9000:9000/tcp -p 9000:9000/udp \
+  forj-ingress:go
+```
+
+This example exposes both protocols on port 9000. Choose the ports you intend to make public. The default `forj deploy --domain` setup publishes only 80 and 443. To add a host port later, recreate the container with the same volume and reconnect its networks.
+
+Suppose the proxy and the App share a Docker network and the App listens on both protocols at `game-server:7000`. Register each listener independently.
+
+```sh
+docker exec forj-ingress ingress register --project game --listen tcp:9000 --upstream game-server:7000
+docker exec forj-ingress ingress register --project game --listen udp:9000 --upstream game-server:7000
+docker exec forj-ingress ingress list
+```
+
+Repeat `register` with a new upstream to switch traffic. Established TCP streams stay on their original upstream. UDP drops old associations when the upstream changes. A UDP listener supports 1,024 active client addresses and expires idle associations after five seconds. UDP registration checks address resolution. Verify the service with a real client.
+
+Remove a single listener without changing HTTPS or the other protocol.
+
+```sh
+docker exec forj-ingress ingress remove --project game --listen udp:9000
+```
+
+The raw listeners forward IPv4 traffic unchanged. The application handles encryption and authentication. TCP ports 80, 443 and 18081 are reserved. A Project can own multiple listeners and one HTTPS hostname. Keep its network connected until all of its listeners have been removed.
 
 ## Test locally
 
@@ -87,6 +116,8 @@ docker build -t forj-ingress:dev .
 
 For the native image, run `./smoke.sh forj-ingress:go`. Set `TEST_RENEWAL=1` to wait for a five-minute test certificate to renew.
 
-The smoke test uses a private ACME server on a temporary Docker network. It publishes no ports.
+The HTTPS smoke test uses a private ACME server on a temporary Docker network. Run `./bench/smoke-ports` on a Linux Docker host with Go 1.26 or later and OpenSSL to test TCP and UDP on the native image. Both tests leave host ports unpublished.
+
+The lab and native image share the TCP and UDP relay code. The lab configures two UDP receive queues and a fixed backend. The native image uses one socket per listener and refreshes Docker DNS. The HTTP benchmark uses a separate fasthttp implementation.
 
 To measure Go and NGINX on the same private Docker network, [run the ingress benchmarks](bench/README.md) or [read the recorded Linux results](bench/records/linux-amd64-stream/report.md).
