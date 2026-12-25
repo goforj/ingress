@@ -68,12 +68,16 @@ The [GoForj CLI preview](https://github.com/goforj/goforj/pull/453) builds the s
 
 These are median verified requests per second across four seven-second trials per proxy. Both runs used the same Linux host, two CPUs per proxy and the same load generator. Low-rate soak tests ran in the background. Every response passed verification.
 
+<!-- images:start -->
+
 | Workload | GoForj | Traefik | Caddy | NGINX |
 |---|---:|---:|---:|---:|
 | HTTPS, standard | 54,992 | 47,899 | 36,746 | 106,098 |
 | HTTPS, pooled | 106,605 | 47,957 | 36,529 | 104,769 |
 | Mixed API, standard | 61,134 | 54,797 | 39,792 | 124,561 |
 | Mixed API, pooled | 128,583 | 54,432 | 39,751 | 125,047 |
+
+<!-- images:end -->
 
 With 512 HTTPS clients and 128 mixed API clients, pooling roughly doubled GoForj throughput. NGINX used less peak memory on both workloads and had lower mixed API p99 latency. See the [standard run](records/native-idle-128/report.md) and [pooled comparison](records/pooled-vs-native/comparison.md) for latency, CPU time and memory.
 
@@ -136,6 +140,33 @@ For a separate capacity check, use a host with space for at least 110,000 more c
 ```sh
 ./bench/run --host docker@lab --cases hold50k --repeat 1
 ```
+
+### TCP and UDP by client count
+
+Each row links to four seven-second trials per proxy on the same Linux host. TCP measures verified 1 KiB responses per second. UDP measures verified 64-byte echoes per second. Each proxy had two CPUs. Two low-rate soak tests ran in the background.
+
+<!-- transports:start -->
+
+| Clients | GoForj | Traefik | Caddy | NGINX |
+|---|---:|---:|---:|---:|
+| [TCP, 4](records/pooled-tcp-4/report.md) | 86,347 | 96,745 | N/A | 92,561 |
+| [TCP, 64](records/pooled-tcp-64/report.md) | 185,472 | 175,127 | N/A | 179,725 |
+| [TCP, 1,000](observations/pooled-sweep-486fcca/report.md) | 160,349 | 125,598 | N/A | 148,705 |
+| [UDP, 4](records/pooled-udp-4/report.md) | 118,024 | 124,184 | N/A | 164,661 |
+| [UDP, 64](records/pooled-udp-64/report.md) | 194,921 | 187,998 | N/A | 162,321 |
+| [UDP, 256](observations/pooled-sweep-486fcca/report.md) | 211,941 | FAIL | N/A | 193,821 |
+
+<!-- transports:end -->
+
+All three UDP proxies passed at 4 and 64 clients. At 256 clients, Traefik missed 1,373 checks, so the table withholds that rate. Stock Caddy has no raw TCP or UDP listener. The runner accepts up to 2,048 clients, which can exceed the proxy's [UDP session limit](../README.md#share-listeners-with-https).
+
+To isolate the cost of forwarding a datagram, run the [UDP benchmark](../internal/transport/udp_bench_test.go) on loopback.
+
+```sh
+GOMAXPROCS=2 go test ./internal/transport -run '^$' -bench '^BenchmarkUDP$' -benchmem -benchtime=2s -count=3
+```
+
+Each client sends its own ID and sequence number and checks the complete reply. The direct run talks to an echo server. The relay run adds one GoForj UDP listener. The driver, relay and server share the process, so `ns/op` measures elapsed time divided by completed exchanges across all clients. Use the linked Docker reports for per-client latency and proxy memory.
 
 ## Run a soak test
 
@@ -367,7 +398,7 @@ To share a complete run that failed verification, copy its `plan.json` and `samp
 
 ### Refresh the README charts
 
-Run `python3 bench/readme.py` from the repository root. It rebuilds the [benchmark tables](../README.md#benchmarks) and both desktop and phone versions of the SVG charts in `docs/images/`. The charts use the [512-client redirects](records/redirect-512-stable/report.md) and the [API and HTTPS trials](records/tls-api-stable/report.md). Each workload or metric has a linear scale from zero to its largest value. The bar lengths use unrounded measurements.
+Run `python3 bench/readme.py` from the repository root. It rebuilds the [README comparisons](../README.md#benchmarks), the [Go image](#compare-the-two-go-images) and [TCP and UDP](#tcp-and-udp-by-client-count) tables in this guide, and the SVG charts in `docs/images/`. The charts use the [512-client redirects](records/redirect-512-stable/report.md) and the [API and HTTPS trials](records/tls-api-stable/report.md). Each workload or metric has a linear scale from zero to its largest value. The bar lengths use unrounded measurements.
 
 The compact tables keep all four proxies visible on phones. Bold numbers mark the highest displayed count in each row, including ties. Expand the results below a table to copy the values as text.
 

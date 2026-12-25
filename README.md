@@ -297,7 +297,7 @@ The [pooled build at `486fcca`](https://github.com/goforj/ingress/commit/486fcca
 
 ![Verified operations per second and idle connection counts across all ten workloads.](docs/images/workloads.svg)
 
-Stock Caddy has no raw TCP or UDP listener. **FAIL** means at least one trial failed verification. [Error counts](bench/observations/pooled-sweep-486fcca/report.md#total-errors) · [Samples](bench/observations/pooled-sweep-486fcca/samples.jsonl) · [CSV](bench/observations/pooled-sweep-486fcca/results.csv)
+Stock Caddy has no raw TCP or UDP listener. **FAIL** means at least one trial failed verification. [TCP and UDP by client count](bench/README.md#tcp-and-udp-by-client-count) · [Error counts](bench/observations/pooled-sweep-486fcca/report.md#total-errors) · [Samples](bench/observations/pooled-sweep-486fcca/samples.jsonl) · [CSV](bench/observations/pooled-sweep-486fcca/results.csv)
 
 <details>
 <summary>Workload sizes and all values</summary>

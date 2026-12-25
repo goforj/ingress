@@ -9,8 +9,7 @@ from proxies import NAMES
 ROOT = Path(__file__).resolve().parent
 README = ROOT.parent / "README.md"
 IMAGES = ROOT.parent / "docs" / "images"
-START = "<!-- benchmarks:start -->"
-END = "<!-- benchmarks:end -->"
+GUIDE = ROOT / "README.md"
 CLIENTS = (4, 64, 512)
 SWEEP = "observations/pooled-sweep-486fcca"
 
@@ -163,7 +162,7 @@ def snapshot(plan, groups, redirects):
             "### Complete workload sweep",
             f"The [pooled build at `{source[:7]}`](https://github.com/goforj/ingress/commit/{source}) passed {verified} of {len(labels)} workloads. This [separate run](bench/{SWEEP}/report.md) used {full['repeat']} trials per proxy, alternating proxy order. Rates are medians. The last row counts connections that still responded after the idle interval.",
             "![Verified operations per second and idle connection counts across all ten workloads.](docs/images/workloads.svg)",
-            f"Stock Caddy has no raw TCP or UDP listener. **FAIL** means at least one trial failed verification. [Error counts](bench/{SWEEP}/report.md#total-errors) · [Samples](bench/{SWEEP}/samples.jsonl) · [CSV](bench/{SWEEP}/results.csv)",
+            f"Stock Caddy has no raw TCP or UDP listener. **FAIL** means at least one trial failed verification. [TCP and UDP by client count](bench/README.md#tcp-and-udp-by-client-count) · [Error counts](bench/{SWEEP}/report.md#total-errors) · [Samples](bench/{SWEEP}/samples.jsonl) · [CSV](bench/{SWEEP}/results.csv)",
             "<details>\n<summary>Workload sizes and all values</summary>\n\n"
             + table("Operations/s", cases)
             + "\n\n</details>",
@@ -188,13 +187,41 @@ def snapshot(plan, groups, redirects):
     }
 
 
+def replace_section(text, name, body):
+    start, end = f"<!-- {name}:start -->", f"<!-- {name}:end -->"
+    before, rest = text.split(start)
+    _, after = rest.split(end)
+    return before + start + "\n\n" + body + "\n\n" + end + after
+
+
+def guide_tables():
+    """Use the same failure rules for the guide, root README and individual reports."""
+    builds = {
+        "standard": report.group(report.load(ROOT / "records/native-idle-128")[2]),
+        "pooled": report.group(report.load(ROOT / "records/pooled-vs-native")[2]),
+    }
+    images = [
+        (f"{label}, {build}", groups, mode)
+        for mode, label in (("tls", "HTTPS"), ("api", "Mixed API"))
+        for build, groups in builds.items()
+    ]
+    transports = []
+    for mode in ("tcp", "udp"):
+        for source in (f"records/pooled-{mode}-4", f"records/pooled-{mode}-64", SWEEP):
+            plan, _, rows = report.load(ROOT / source)
+            count = plan["cases"][mode]
+            label = f"[{mode.upper()}, {count:,}]({source}/report.md)"
+            transports.append((label, report.group(rows), mode))
+    text = replace_section(GUIDE.read_text(), "images", table("Workload", images))
+    return replace_section(text, "transports", table("Clients", transports))
+
+
 def artifacts():
     plan, groups, redirects = confirmations()
-    before, rest = README.read_text().split(START)
-    _, after = rest.split(END)
     section, tables = snapshot(plan, groups, redirects)
     return {
-        README: before + START + "\n\n" + section + "\n\n" + END + after,
+        README: replace_section(README.read_text(), "benchmarks", section),
+        GUIDE: guide_tables(),
         **figures(plan, groups, redirects),
         **tables,
     }

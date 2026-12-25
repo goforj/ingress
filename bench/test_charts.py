@@ -11,6 +11,28 @@ from proxies import NAMES
 
 
 class Charts(unittest.TestCase):
+    def test_transport_rows_use_matching_trials_and_verified_rates(self):
+        sweep = readme.ROOT / readme.SWEEP
+        base, host, _ = report.load(sweep)
+        guide = readme.GUIDE.read_text()
+        for mode in ("tcp", "udp"):
+            for clients in (4, 64, base["cases"][mode]):
+                with self.subTest(mode=mode, clients=clients):
+                    source = sweep
+                    if clients != base["cases"][mode]:
+                        source = readme.ROOT / f"records/pooled-{mode}-{clients}"
+                    plan, machine, _ = report.load(source)
+                    self.assertEqual(machine, host)
+                    self.assertFalse(plan["dirty"])
+                    self.assertEqual(plan["cases"][mode], clients)
+                    for key in ("controls", "native_image", "workload", "repeat", "seconds"):
+                        self.assertEqual(plan[key], base[key])
+                    path = source / "report.md"
+                    rates = path.read_text().split("## Total errors")[0]
+                    row = next(s for s in rates.splitlines() if s.startswith(f"| {mode} |"))
+                    label = f"[{mode.upper()}, {clients:,}]({path.relative_to(readme.ROOT)})"
+                    self.assertEqual(guide.count(row.replace(mode, label, 1)), 1)
+
     def test_headline_uses_the_same_build_as_the_chart(self):
         _, groups, redirects = readme.confirmations()
         summary = readme.README.read_text().split("## Choose an image")[0]
