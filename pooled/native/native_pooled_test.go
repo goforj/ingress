@@ -1,0 +1,237 @@
+//go:build pooled
+
+package main
+
+import (
+	"bufio"
+	"context"
+	"crypto/tls"
+	"io"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/valyala/fasthttp"
+	"golang.org/x/net/websocket"
+)
+
+// pooledTestEdge runs the real TLS multiplexer with a local certificate and ephemeral ports.
+func pooledTestEdge(t *testing.T) (*edge, string, *tls.Config, func()) {
+	t.Helper()
+	authority := httptest.NewTLSServer(http.NotFoundHandler())
+	defer authority.Close()
+	e := new(edge)
+	cfg := authority.TLS.Clone()
+	cfg.NextProtos = []string{"h2", "http/1.1", "acme-tls/1"}
+	base := &http.Server{Handler: e, TLSConfig: cfg, ReadHeaderTimeout: time.Second, IdleTimeout: time.Minute}
+	srv, err := e.startPooled(base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	l, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() { done <- srv.Serve(tls.NewListener(l, srv.TLSConfig)) }()
+	stop := sync.OnceFunc(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		if err := base.Shutdown(ctx); err != nil {
+			t.Error(err)
+		}
+		if err := srv.ShutdownWithContext(ctx); err != nil {
+			t.Error(err)
+		}
+		if err := <-done; err != nil {
+			t.Error(err)
+		}
+	})
+	t.Cleanup(stop)
+	client := authority.Client().Transport.(*http.Transport).TLSClientConfig.Clone()
+	client.ServerName = "example.com"
+	return e, l.Addr().String(), client, stop
+}
+
+// publishFixture redirects the Docker alias to a loopback test server for both transports.
+func publishFixture(t *testing.T, e *edge, alias, addr string) {
+	t.Helper()
+	e.reload.Lock()
+	defer e.reload.Unlock()
+	if err := e.publish([]route{{Project: "app", Domain: "example.com", Upstream: alias + ":7000"}}); err != nil {
+		t.Fatal(err)
+	}
+	p := e.current.Load().hosts["example.com"]
+	p.pool.client.Dial = func(string) (net.Conn, error) { return net.Dial("tcp", addr) }
+	p.Transport.(*http.Transport).DialContext = func(ctx context.Context, network, _ string) (net.Conn, error) {
+		return new(net.Dialer).DialContext(ctx, network, addr)
+	}
+}
+
+// TestPooledTLS exercises ALPN, SNI enforcement and a live route change on persistent connections.
+func TestPooledTLS(t *testing.T) {
+	e, addr, cfg, _ := pooledTestEdge(t)
+	old := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Host != "example.com" || r.Header.Get("X-Forwarded-Proto") != "https" {
+			t.Errorf("forwarded %s %v", r.Host, r.Header)
+		}
+		io.WriteString(w, "old")
+	}))
+	defer old.Close()
+	next := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { io.WriteString(w, "new") }))
+	defer next.Close()
+	publishFixture(t, e, "first", old.Listener.Addr().String())
+	for _, proto := range []int{1, 2} {
+		tr := &http.Transport{TLSClientConfig: cfg.Clone(), ForceAttemptHTTP2: proto == 2}
+		client := &http.Client{Transport: tr, Timeout: 3 * time.Second}
+		defer client.CloseIdleConnections()
+		check := func(host, want string, code int) {
+			t.Helper()
+			req, _ := http.NewRequest("GET", "https://"+addr+"/", nil)
+			req.Host = host
+			resp, err := client.Do(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer resp.Body.Close()
+			data, err := io.ReadAll(resp.Body)
+			if err != nil || resp.ProtoMajor != proto || resp.StatusCode != code || strings.TrimSpace(string(data)) != want {
+				t.Fatalf("HTTP/%d got %s %s %q, %v", proto, resp.Proto, resp.Status, data, err)
+			}
+		}
+		check("wrong.example.com", "", 421)
+		if proto == 1 {
+			check("EXAMPLE.com.:443", "old", 200)
+		}
+		check("example.com", "old", 200)
+		publishFixture(t, e, "second", next.Listener.Addr().String())
+		check("example.com", "new", 200)
+		e.reload.Lock()
+		err := e.publish(nil)
+		e.reload.Unlock()
+		if err != nil {
+			t.Fatal(err)
+		}
+		check("example.com", "404 page not found", 404)
+		publishFixture(t, e, "first", old.Listener.Addr().String())
+	}
+}
+
+// TestPooledStreamDrain keeps the retired route referenced through the last event.
+func TestPooledStreamDrain(t *testing.T) {
+	e, addr, cfg, stop := pooledTestEdge(t)
+	finish := make(chan struct{})
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		io.WriteString(w, "one\n")
+		w.(http.Flusher).Flush()
+		<-finish
+		io.WriteString(w, "two\n")
+	}))
+	defer upstream.Close()
+	defer func() {
+		select {
+		case <-finish:
+		default:
+			close(finish)
+		}
+	}()
+	publishFixture(t, e, "old", upstream.Listener.Addr().String())
+	client := &http.Client{Transport: &http.Transport{TLSClientConfig: cfg}, Timeout: 3 * time.Second}
+	defer client.CloseIdleConnections()
+	req, _ := http.NewRequest("GET", "https://"+addr+"/", nil)
+	req.Host = "example.com"
+	res, err := client.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer res.Body.Close()
+	br := bufio.NewReader(res.Body)
+	if line, err := br.ReadString('\n'); err != nil || line != "one\n" {
+		t.Fatalf("first event %q %v", line, err)
+	}
+	publishFixture(t, e, "new", upstream.Listener.Addr().String())
+	if e.drained("example.com") {
+		t.Fatal("stream drained before EOF")
+	}
+	stopped := make(chan struct{})
+	go func() { stop(); close(stopped) }()
+	select {
+	case <-stopped:
+		t.Fatal("shutdown interrupted active stream")
+	case <-time.After(25 * time.Millisecond):
+	}
+	close(finish)
+	if data, err := io.ReadAll(br); err != nil || string(data) != "two\n" {
+		t.Fatalf("last event %q %v", data, err)
+	}
+	<-stopped
+	if !e.drained("example.com") {
+		t.Fatal("completed stream retained old route")
+	}
+}
+
+// TestPooledUpgrade keeps a real WebSocket session on its original route until close.
+func TestPooledUpgrade(t *testing.T) {
+	e, addr, cfg, _ := pooledTestEdge(t)
+	upstream := httptest.NewServer(websocket.Handler(func(ws *websocket.Conn) {
+		defer ws.Close()
+		ws.SetDeadline(time.Now().Add(5 * time.Second))
+		var msg string
+		for websocket.Message.Receive(ws, &msg) == nil {
+			if err := websocket.Message.Send(ws, msg); err != nil {
+				return
+			}
+		}
+	}))
+	defer upstream.Close()
+	publishFixture(t, e, "old", upstream.Listener.Addr().String())
+	c, err := tls.Dial("tcp", addr, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	c.SetDeadline(time.Now().Add(4 * time.Second))
+	config, err := websocket.NewConfig("wss://example.com/socket", "https://example.com")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ws, err := websocket.NewClient(config, c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ws.Close()
+	publishFixture(t, e, "new", upstream.Listener.Addr().String())
+	if e.drained("example.com") {
+		t.Fatal("tunnel drained before close")
+	}
+	if err := websocket.Message.Send(ws, "echo"); err != nil {
+		t.Fatal(err)
+	}
+	var reply string
+	if err := websocket.Message.Receive(ws, &reply); err != nil || reply != "echo" {
+		t.Fatalf("echo %q %v", reply, err)
+	}
+	ws.Close()
+	deadline := time.Now().Add(time.Second)
+	for !e.drained("example.com") {
+		if time.Now().After(deadline) {
+			t.Fatal("closed socket retained old route")
+		}
+		time.Sleep(time.Millisecond)
+	}
+}
+
+// TestPooledPlaintext rejects requests that cannot be matched to a negotiated TLS name.
+func TestPooledPlaintext(t *testing.T) {
+	var ctx fasthttp.RequestCtx
+	ctx.Init(new(fasthttp.Request), nil, nil)
+	new(edge).pooledHandler()(&ctx)
+	if got := ctx.Response.StatusCode(); got != http.StatusMisdirectedRequest {
+		t.Fatalf("plaintext status = %d", got)
+	}
+}

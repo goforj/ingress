@@ -1,5 +1,6 @@
 """Run a fixed plan on a Linux Docker host. Only JSON records go to stdout."""
 
+import base64
 import contextlib
 import json
 import os
@@ -27,7 +28,7 @@ def cgroup(name):
 
 
 @contextlib.contextmanager
-def container(network, role, image, *args):
+def container(network, role, image, *args, profile=False):
     cpus = {"backend": 3, "proxy": 2, "client": 4}[role]
     name = network + "-" + role
     cmd = [
@@ -63,6 +64,8 @@ def container(network, role, image, *args):
         cmd += ["-v", f"{Path.cwd()}/cert/cert.pem:/lab/cert.pem:ro"]
     else:
         cmd.append("-d")
+    if profile:
+        cmd += ["-v", f"{Path.cwd()}/measure:/measure", "-e", "INGRESS_PROFILE=1"]
     if args == ("native",):
         cmd += ["-v", f"{Path.cwd()}/data:/data", network]
     elif args == ("nginx",):
@@ -113,6 +116,16 @@ def container(network, role, image, *args):
         docker("rm", "-f", name)
 
 
+def cpu_times(group):
+    return {
+        name: int(value)
+        for name, value in (
+            line.split() for line in (group / "cpu.stat").read_text().splitlines()
+        )
+        if name in ("usage_usec", "user_usec", "system_usec")
+    }
+
+
 def measure(network, plan, engine, mode, clients):
     image = plan["image"]
     limit = max(2048, clients * 2)
@@ -136,11 +149,12 @@ def measure(network, plan, engine, mode, clients):
     args = ["nginx"] if engine == "nginx" else []
     if plan.get("native") and engine == "go":
         args = ["native"]
-    with container(network, "proxy", image, *args) as proxy:
+    profile = plan.get("profile") and engine == "go"
+    if profile:
+        Path("measure").mkdir(exist_ok=True)
+        Path("measure/probe").unlink(missing_ok=True)
+    with container(network, "proxy", image, *args, profile=profile) as proxy:
         group = cgroup(proxy)
-
-        def cpu():
-            return int((group / "cpu.stat").read_text().split()[1])
 
         with container(
             network,
@@ -150,6 +164,7 @@ def measure(network, plan, engine, mode, clients):
             str(clients),
             str(plan["seconds"]),
             *(["native"] if plan.get("native") else []),
+            profile=profile,
         ) as proc:
             if proc.stdout.readline().strip() != "ready":
                 print(
@@ -159,15 +174,26 @@ def measure(network, plan, engine, mode, clients):
                     file=sys.stderr,
                 )
                 raise RuntimeError(f"{engine} {mode} warmup failed")
-            before = cpu()
+            before = cpu_times(group)
             peak = 0
             while proc.poll() is None:
                 peak = max(peak, int((group / "memory.current").read_text()))
                 time.sleep(0.2)
             if proc.returncode:
                 raise RuntimeError(f"{engine} {mode} failed")
+            after = cpu_times(group)
             result = json.load(proc.stdout)
-            return dict(result, peak_bytes=peak, cpu_seconds=(cpu() - before) / 1e6)
+            if profile:
+                result["cpu_profile"] = base64.b64encode(
+                    Path("measure/cpu.pprof").read_bytes()
+                ).decode()
+            return dict(
+                result,
+                peak_bytes=peak,
+                cpu_seconds=(after["usage_usec"] - before["usage_usec"]) / 1e6,
+                user_cpu_seconds=(after["user_usec"] - before["user_usec"]) / 1e6,
+                system_cpu_seconds=(after["system_usec"] - before["system_usec"]) / 1e6,
+            )
 
 
 def interrupted(*_):
@@ -240,7 +266,7 @@ def main():
                         "build",
                         "--quiet",
                         "--target",
-                        "native",
+                        "pooled" if plan.get("pooled") else "native",
                         "-t",
                         network,
                         "-",

@@ -21,6 +21,7 @@ type binding struct {
 	socket   io.Closer
 	upstream atomic.Pointer[string]
 	udp      *transport.UDP
+	shard    *binding
 	cancel   context.CancelFunc
 }
 
@@ -40,12 +41,20 @@ func bind(key string) (*binding, error) {
 		}
 		return &binding{socket: l}, nil
 	}
-	n, _ := strconv.Atoi(port)
-	c, err := net.ListenUDP("udp4", &net.UDPAddr{Port: n})
+	c, err := listenUDP(":" + port)
 	if err != nil {
 		return nil, err
 	}
-	return &binding{socket: c, udp: transport.NewUDP(c)}, nil
+	b := &binding{socket: c, udp: transport.NewUDP(c)}
+	if udpShards > 1 {
+		extra, err := listenUDP(c.LocalAddr().String())
+		if err != nil {
+			c.Close()
+			return nil, err
+		}
+		b.shard = &binding{socket: extra, udp: transport.NewUDP(extra)}
+	}
+	return b, nil
 }
 
 // apply binds new listeners first so a busy port cannot take down existing routes.
@@ -63,7 +72,7 @@ func (p *ports) apply(want map[string]string) error {
 		if err != nil {
 			for k, v := range next {
 				if p.active[k] == nil {
-					v.socket.Close()
+					v.close()
 				}
 			}
 			return fmt.Errorf("listen %s: %w", key, err)
@@ -100,7 +109,7 @@ func (b *binding) set(target string) {
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	b.cancel = func() { cancel(); <-done }
-	b.udp.Update(resolve(ctx, target))
+	b.refresh(ctx, target)
 	go func() {
 		defer close(done)
 		tick := time.NewTicker(2 * time.Second)
@@ -110,10 +119,19 @@ func (b *binding) set(target string) {
 			case <-ctx.Done():
 				return
 			case <-tick.C:
-				b.udp.Update(resolve(ctx, target))
+				b.refresh(ctx, target)
 			}
 		}
 	}()
+}
+
+// refresh uses the same address for both receive queues even with round-robin DNS.
+func (b *binding) refresh(ctx context.Context, target string) {
+	dst := resolve(ctx, target)
+	b.udp.Update(dst)
+	if b.shard != nil {
+		b.shard.udp.Update(dst)
+	}
 }
 
 // resolve refreshes Docker aliases even when a container changes IP without a route update.
@@ -131,6 +149,9 @@ func resolve(ctx context.Context, target string) netip.AddrPort {
 
 // serve counts accepted connections separately so removing a listener never aborts a stream.
 func (b *binding) serve(workers *sync.WaitGroup) {
+	if b.shard != nil {
+		workers.Go(func() { b.shard.serve(workers) })
+	}
 	if b.udp != nil {
 		for {
 			err := b.udp.Serve()
@@ -161,6 +182,9 @@ func (b *binding) serve(workers *sync.WaitGroup) {
 func (b *binding) close() {
 	if b.cancel != nil {
 		b.cancel()
+	}
+	if b.shard != nil {
+		b.shard.close()
 	}
 	b.socket.Close()
 }

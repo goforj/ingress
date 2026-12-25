@@ -12,6 +12,13 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
       - run: go test -race ./... && go vet ./...
+      - name: Check pooled HTTP forwarding and native TLS integration
+        run: |
+          go -C pooled test -race ./...
+          go -C pooled vet ./...
+          export GOWORK="$PWD/pooled.work"
+          go test -race -tags pooled -overlay=pooled/overlay.json ./...
+          go vet -tags pooled -overlay=pooled/overlay.json ./...
       - name: Check the benchmark harness and replay recorded results
         run: |
           go -C bench test -race ./...
@@ -24,6 +31,7 @@ jobs:
       - run: docker build -t forj-ingress:dev . && ./smoke.sh
       - run: docker build --target native -t forj-ingress:go . && ./smoke.sh forj-ingress:go
       - run: ./bench/smoke-ports
+      - run: docker build --target pooled -t forj-ingress:pooled . && ./smoke.sh forj-ingress:pooled
   publish:
     if: startsWith(github.ref, 'refs/tags/v') && github.event_name == 'push'
     needs: test

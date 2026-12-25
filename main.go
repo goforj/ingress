@@ -24,6 +24,7 @@ type route struct {
 	Domain   string `json:"domain,omitempty"`
 	Upstream string `json:"upstream"`
 	Listen   string `json:"listen,omitempty"`
+	Managed  bool   `json:"managed,omitempty"`
 }
 
 var label = regexp.MustCompile("^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$")
@@ -142,6 +143,7 @@ func run(args []string) error {
 	action := args[0]
 	flags := flag.NewFlagSet(action, flag.ContinueOnError)
 	var r route
+	listeners := flags.String("listeners", "", "complete deployment listener map (JSON)")
 	flags.StringVar(&r.Project, "project", "", "Project that owns the route")
 	flags.StringVar(&r.Listen, "listen", "", "native listener, tcp:PORT or udp:PORT")
 	flags.StringVar(&r.Domain, "domain", "", "public DNS name")
@@ -153,6 +155,9 @@ func run(args []string) error {
 		return errors.New("unexpected positional arguments")
 	}
 	r.Domain = strings.ToLower(strings.TrimSuffix(r.Domain, "."))
+	if action == "drain" {
+		return waitNative(r.Domain)
+	}
 	if action == "health" {
 		return healthy("")
 	}
@@ -177,23 +182,20 @@ func run(args []string) error {
 	if action == "list" {
 		return json.NewEncoder(os.Stdout).Encode(routes)
 	}
-	next, err := change(routes, r, action == "remove")
+	var next []route
+	if *listeners != "" {
+		if action != "register" && action != "check" || r.Listen != "" || r.Upstream != "" || r.Domain != "" {
+			return errors.New("use --listeners with register or check and --project only")
+		}
+		next, err = syncListeners(routes, r.Project, *listeners, action == "register")
+	} else {
+		next, err = change(routes, r, action == "remove")
+		if err == nil && action == "register" {
+			err = r.probe()
+		}
+	}
 	if err != nil {
 		return err
-	}
-	if action == "register" {
-		network := "tcp"
-		if strings.HasPrefix(r.Listen, "tcp:") {
-			network = "tcp4"
-		}
-		if strings.HasPrefix(r.Listen, "udp:") {
-			network = "udp4"
-		}
-		conn, err := net.DialTimeout(network, r.Upstream, 3*time.Second)
-		if err != nil {
-			return fmt.Errorf("upstream unreachable: %w", err)
-		}
-		conn.Close()
 	}
 	if action != "check" {
 		if err := apply(next); err != nil {
@@ -209,4 +211,49 @@ func main() {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
+}
+
+// probe verifies TCP reachability or UDP address resolution before publishing a route.
+func (r route) probe() error {
+	network := "tcp"
+	if r.Listen != "" {
+		proto, _, _ := strings.Cut(r.Listen, ":")
+		network = proto + "4"
+	}
+	conn, err := net.DialTimeout(network, r.Upstream, 3*time.Second)
+	if err != nil {
+		return fmt.Errorf("upstream %s unreachable: %w", r.Upstream, err)
+	}
+	return conn.Close()
+}
+
+// syncListeners reconciles only the listeners declared by this deployment, in one snapshot.
+func syncListeners(routes []route, project, raw string, probe bool) ([]route, error) {
+	var desired map[string]string
+	if !native() || !name.MatchString(project) || json.Unmarshal([]byte(raw), &desired) != nil || desired == nil {
+		return nil, errors.New("expected native ingress, a project and a JSON listener map")
+	}
+	next := make([]route, 0, len(routes)+len(desired))
+	for _, r := range routes {
+		if r.Project == project && r.Managed && r.Listen != "" {
+			continue
+		}
+		if _, exists := desired[r.Listen]; exists {
+			return nil, fmt.Errorf("%s already registered by %s", r.Listen, r.Project)
+		}
+		next = append(next, r)
+	}
+	for key, dst := range desired {
+		r := route{Project: project, Listen: key, Upstream: dst, Managed: true}
+		if err := r.validate(); err != nil {
+			return nil, err
+		}
+		if probe {
+			if err := r.probe(); err != nil {
+				return nil, err
+			}
+		}
+		next = append(next, r)
+	}
+	return next, nil
 }

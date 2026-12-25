@@ -44,6 +44,12 @@ func (r *UDP) Update(dst netip.AddrPort) {
 	}
 }
 
+type handoff struct {
+	pending  []byte
+	toClient bool
+	failed   bool
+}
+
 // Tunnel preserves TCP half-closes so a final response can outlive the request.
 func Tunnel(client *net.TCPConn, dst string) {
 	defer client.Close()
@@ -54,8 +60,25 @@ func Tunnel(client *net.TCPConn, dst string) {
 
 	server := conn.(*net.TCPConn)
 	defer server.Close()
+	state := pollStream(client, server)
+	if state.failed {
+		return
+	}
+	relayStream(client, server, state)
+}
+
+// relayStream resumes both directions together so a blocked writer cannot
+// delay a response flowing the other way.
+func relayStream(client, server *net.TCPConn, state handoff) {
 	done := make(chan struct{})
 	copyHalf := func(to, from *net.TCPConn) {
+		if len(state.pending) > 0 && (to == client) == state.toClient {
+			if _, err := to.Write(state.pending); err != nil {
+				to.Close()
+				from.Close()
+				return
+			}
+		}
 		if err := copyStream(to, from); err != nil {
 			to.Close()
 			from.Close()
@@ -63,7 +86,9 @@ func Tunnel(client *net.TCPConn, dst string) {
 		}
 		to.CloseWrite()
 		// Bound the wait for a peer that never finishes its half of the stream.
-		to.SetReadDeadline(time.Now().Add(5 * time.Minute))
+		deadline := time.Now().Add(5 * time.Minute)
+		to.SetReadDeadline(deadline)
+		from.SetWriteDeadline(deadline)
 	}
 	go func() { copyHalf(server, client); close(done) }()
 	copyHalf(client, server)
@@ -111,7 +136,7 @@ func (r *UDP) replies(src netip.AddrPort, s *session) {
 			valid := r.clients[src] == s
 			if valid {
 				s.last = time.Now()
-				_, err = r.front.WriteToUDPAddrPort(buf[:n], src)
+				_, err = r.front.WriteToUDPAddrPort(buf.data[:n], src)
 			}
 			r.mu.Unlock()
 			repliesPool.Put(buf)
@@ -122,9 +147,17 @@ func (r *UDP) replies(src netip.AddrPort, s *session) {
 	}
 }
 
-type datagram [65535]byte
+const datagramSize = 65535
 
-var repliesPool = sync.Pool{New: func() any { return new(datagram) }}
+type readBuffer struct{ data []byte }
+
+// newReadPool grows on demand and lets GC reclaim unused buffers after bursts.
+func newReadPool(size int) *sync.Pool {
+	return &sync.Pool{New: func() any { return &readBuffer{data: make([]byte, size)} }}
+}
+
+// UDP needs room for a complete datagram even after a long run of small packets.
+var repliesPool = newReadPool(datagramSize)
 
 // send bounds per-client sockets and never queues a packet for a previous backend.
 func (r *UDP) send(src netip.AddrPort, b []byte) {
@@ -151,7 +184,7 @@ func (r *UDP) send(src netip.AddrPort, b []byte) {
 
 // Serve forwards complete datagrams with no user-space queue.
 func (r *UDP) Serve() error {
-	buf := make([]byte, 65535)
+	buf := make([]byte, datagramSize)
 	for {
 		n, src, err := r.front.ReadFromUDPAddrPort(buf)
 		if err != nil {

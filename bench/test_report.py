@@ -7,6 +7,7 @@ import unittest
 from pathlib import Path
 
 import report
+import worker
 
 
 class Reports(unittest.TestCase):
@@ -53,6 +54,87 @@ class Reports(unittest.TestCase):
             "".join(json.dumps(r) + "\n" for r in records)
         )
         return folder
+
+    def test_native_image_report(self):
+        folder = self.sample()
+        path = folder / "plan.json"
+        plan = json.loads(path.read_text())
+        plan.update(native=True, native_image="test-image")
+        for variant in ("standard", "pooled"):
+            path.write_text(json.dumps(plan))
+            self.assertTrue(report.render(folder))
+            self.assertIn(
+                f"Native Go image ({variant}) `test-image`",
+                (folder / "report.md").read_text(),
+            )
+            plan["pooled"] = True
+
+    def test_report_rejects_pooled_override(self):
+        result = subprocess.run(
+            [Path(__file__).with_name("run"), "--report", self.sample(), "--pooled"],
+            check=False,
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("--report reads saved settings", result.stderr)
+
+    def test_cpu_times(self):
+        (self.root / "cpu.stat").write_text(
+            "usage_usec 50\nsystem_usec 10\nnr_periods 5\nuser_usec 40\n"
+        )
+        self.assertEqual(
+            worker.cpu_times(self.root),
+            {"usage_usec": 50, "user_usec": 40, "system_usec": 10},
+        )
+
+    def test_cpu_breakdown(self):
+        folder = self.sample(user_cpu_seconds=0.0001, system_cpu_seconds=0.0002)
+        self.assertTrue(report.render(folder))
+        text = (folder / "report.md").read_text()
+        self.assertIn("| events | go | 2.50 | 5.00 |", text)
+        _, _, rows = report.load(folder)
+        self.assertIn("FAIL", report.cpu_breakdown([dict(rows[0], verified=0)])[-1])
+        self.assertEqual(report.cpu_breakdown([{}]), [])
+
+    def test_profiles(self):
+        folder = self.sample(
+            proxy_allocs=20,
+            proxy_bytes=400,
+            gc_cycles=1,
+            gc_cpu_seconds=0.02,
+            pause_ns=35000,
+            syscr=80,
+            syscw=40,
+        )
+        plan, _, rows = report.load(folder)
+        plan["profile"] = True
+        (folder / "plan.json").write_text(json.dumps(plan))
+        self.assertTrue(report.render(folder))
+        text = (folder / "report.md").read_text()
+        self.assertEqual(
+            text.count(
+                "| events | 1 | 0.50000 | 10.00 | 1 | 20.00 | 0.035 | 2.00 | 1.00 |"
+            ),
+            1,
+        )
+        baseline = self.sample(
+            "profile-before",
+            proxy_allocs=80,
+            proxy_bytes=800,
+            gc_cycles=2,
+            gc_cpu_seconds=0.04,
+            pause_ns=40000,
+            syscr=80,
+            syscw=40,
+        )
+        (baseline / "plan.json").write_text(json.dumps(dict(plan, started="before")))
+        self.assertTrue(report.render(folder, baseline))
+        comparison = (folder / "comparison.md").read_text()
+        self.assertIn("| Run | Case | Trial |", comparison)
+        self.assertEqual(comparison.count("| Baseline | events | 1 | 2.00000 |"), 1)
+        self.assertEqual(comparison.count("| Current | events | 1 | 0.50000 |"), 1)
+        self.assertIn("FAIL", report.profiles([dict(rows[0], verified=0)])[-1])
 
     def test_replay(self):
         folder = self.sample()

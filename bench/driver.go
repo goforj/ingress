@@ -13,6 +13,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"runtime"
 	"strconv"
 	"sync"
 	"sync/atomic"
@@ -242,6 +243,18 @@ func runClient() {
 	wg.Wait()
 	warmSeconds := time.Since(warm).Seconds()
 	fmt.Println("ready")
+	var probe net.Conn
+	if os.Getenv("INGRESS_PROFILE") == "1" {
+		conn, err := net.Dial("unix", "/measure/probe")
+		if err != nil {
+			log.Fatal(err)
+		}
+		probe = conn
+		defer probe.Close()
+		if _, err = io.ReadFull(probe, make([]byte, 1)); err != nil {
+			log.Fatal(err)
+		}
+	}
 	start := time.Now()
 	end := start.Add(time.Duration(seconds) * time.Second)
 	hold := mode == "hold" || mode == "hold50k"
@@ -303,6 +316,15 @@ func runClient() {
 	}
 	if mode == "events" {
 		result["first_p99_us"] = firstEvent.percentile(count, 99)
+	}
+	if probe != nil {
+		if _, err := probe.Write([]byte{1}); err != nil {
+			log.Fatal(err)
+		}
+		if err := json.NewDecoder(probe).Decode(&result); err != nil {
+			log.Fatal(err)
+		}
+		runtime.KeepAlive(clients)
 	}
 	if err := json.NewEncoder(os.Stdout).Encode(result); err != nil {
 		log.Fatal(err)

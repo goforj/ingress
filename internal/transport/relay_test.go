@@ -86,15 +86,16 @@ func TestHalfClose(t *testing.T) {
 	}
 	defer server.Close()
 	server.SetDeadline(time.Now().Add(2 * time.Second))
+	payload := bytes.Repeat([]byte("payload"), 20000)
 	for _, pair := range [][2]*net.TCPConn{{client, server}, {server, client}} {
-		if _, err := pair[0].Write([]byte("payload")); err != nil {
+		if _, err := pair[0].Write(payload); err != nil {
 			t.Fatal(err)
 		}
 		if err := pair[0].CloseWrite(); err != nil {
 			t.Fatal(err)
 		}
-		if got, err := io.ReadAll(pair[1]); err != nil || string(got) != "payload" {
-			t.Fatalf("got %q, err %v", got, err)
+		if got, err := io.ReadAll(pair[1]); err != nil || !bytes.Equal(got, payload) {
+			t.Fatalf("got %d bytes, err %v", len(got), err)
 		}
 	}
 }
@@ -162,5 +163,67 @@ func TestSessionLimit(t *testing.T) {
 	r.send(src, []byte("full"))
 	if len(r.clients) != maxSessions || r.clients[src] != nil {
 		t.Fatal("exceeded the session limit")
+	}
+}
+
+// loopbackPair gives both ends a deadline so a broken half-close fails promptly.
+func loopbackPair(t *testing.T) (*net.TCPConn, *net.TCPConn) {
+	t.Helper()
+	l, err := net.ListenTCP("tcp4", &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	deadline := time.Now().Add(3 * time.Second)
+	l.SetDeadline(deadline)
+	a, err := net.DialTCP("tcp4", nil, l.Addr().(*net.TCPAddr))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { a.Close() })
+	b, err := l.AcceptTCP()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { b.Close() })
+	a.SetDeadline(deadline)
+	b.SetDeadline(deadline)
+	return a, b
+}
+
+// TestResumeStream verifies that the unsent suffix arrives before newer bytes,
+// even when both sides send and half-close at the same time.
+func TestResumeStream(t *testing.T) {
+	for _, reverse := range []bool{false, true} {
+		left, client := loopbackPair(t)
+		right, server := loopbackPair(t)
+		done := make(chan struct{})
+		go func() {
+			relayStream(client, server, handoff{pending: []byte("prefix-"), toClient: reverse})
+			close(done)
+		}()
+		for _, peer := range []*net.TCPConn{left, right} {
+			if _, err := peer.Write([]byte("tail")); err != nil {
+				t.Fatal(err)
+			}
+			if err := peer.CloseWrite(); err != nil {
+				t.Fatal(err)
+			}
+		}
+		for _, peer := range []*net.TCPConn{left, right} {
+			want := "tail"
+			if (peer == left) == reverse {
+				want = "prefix-tail"
+			}
+			data, err := io.ReadAll(peer)
+			if err != nil || string(data) != want {
+				t.Fatalf("got %q, %v, want %q", data, err, want)
+			}
+		}
+		select {
+		case <-done:
+		case <-time.After(3 * time.Second):
+			t.Fatal("stream did not finish")
+		}
 	}
 }

@@ -26,29 +26,39 @@ import (
 // native selects the Go image without changing the management command protocol.
 func native() bool { return os.Getenv("INGRESS_ENGINE") == "go" }
 
+type backend struct {
+	*httputil.ReverseProxy
+	pool     routePool
+	upstream string
+	active   atomic.Int64
+}
+
 type snapshot struct {
 	version string
-	hosts   map[string]*httputil.ReverseProxy
+	hosts   map[string]*backend
 }
 
 type edge struct {
-	ports   ports
-	current atomic.Pointer[snapshot]
-	reload  sync.Mutex
+	retiring map[string][]*backend
+	ports    ports
+	current  atomic.Pointer[snapshot]
+	reload   sync.Mutex
 }
+
+type copyBlock [32 << 10]byte
 
 type buffers struct{ pool sync.Pool }
 
 // Get borrows memory only while a response is being copied.
 func (b *buffers) Get() []byte {
 	if v := b.pool.Get(); v != nil {
-		return *v.(*[]byte)
+		return v.(*copyBlock)[:]
 	}
-	return make([]byte, 32<<10)
+	return new(copyBlock)[:]
 }
 
-// Put lets short requests share the same copy buffers as large transfers.
-func (b *buffers) Put(p []byte) { b.pool.Put(&p) }
+// Put stores the backing array pointer so the slice header stays on the stack.
+func (b *buffers) Put(p []byte) { b.pool.Put((*copyBlock)(p)) }
 
 // publish swaps a validated route set without interrupting in-flight responses.
 func (e *edge) publish(routes []route) error {
@@ -56,7 +66,8 @@ func (e *edge) publish(routes []route) error {
 	if err != nil {
 		return err
 	}
-	next := &snapshot{version: version, hosts: make(map[string]*httputil.ReverseProxy, len(routes))}
+	next := &snapshot{version: version, hosts: make(map[string]*backend, len(routes))}
+	prev := e.current.Load()
 	pool := new(buffers)
 	listeners := make(map[string]string)
 	for _, r := range routes {
@@ -64,31 +75,52 @@ func (e *edge) publish(routes []route) error {
 			listeners[r.Listen] = r.Upstream
 			continue
 		}
+		if prev != nil {
+			if old := prev.hosts[r.Domain]; old != nil && old.upstream == r.Upstream {
+				next.hosts[r.Domain] = old
+				continue
+			}
+		}
 		transport := http.DefaultTransport.(*http.Transport).Clone()
 		transport.Proxy = nil
+		transport.DisableCompression = true
 		transport.MaxIdleConnsPerHost = 128
 		transport.MaxIdleConns = 128
 		transport.IdleConnTimeout = 30 * time.Second
 		transport.ResponseHeaderTimeout = 5 * time.Minute
 		target := &url.URL{Scheme: "http", Host: r.Upstream}
-		next.hosts[r.Domain] = &httputil.ReverseProxy{Transport: transport, BufferPool: pool, Rewrite: func(p *httputil.ProxyRequest) {
+		proxy := &backend{upstream: r.Upstream}
+		proxy.pool = newRoutePool(r.Upstream, func() { e.release(r.Domain, proxy) })
+		proxy.ReverseProxy = &httputil.ReverseProxy{Transport: transport, BufferPool: pool, Rewrite: func(p *httputil.ProxyRequest) {
 			p.SetURL(target)
 			p.Out.Host = r.Domain
 			ip, _, _ := net.SplitHostPort(p.In.RemoteAddr)
 			h := p.Out.Header
-			h.Set("X-Real-IP", ip)
-			h.Set("X-Forwarded-For", ip)
-			h.Set("X-Forwarded-Host", r.Domain)
-			h.Set("X-Forwarded-Port", "443")
-			h.Set("X-Forwarded-Proto", "https")
+			// Keep each header independently appendable with one allocation per request.
+			values := [5]string{ip, ip, r.Domain, "443", "https"}
+			h["X-Real-Ip"] = values[0:1:1]
+			h["X-Forwarded-For"] = values[1:2:2]
+			h["X-Forwarded-Host"] = values[2:3:3]
+			h["X-Forwarded-Port"] = values[3:4:4]
+			h["X-Forwarded-Proto"] = values[4:5:5]
 		}}
+		next.hosts[r.Domain] = proxy
 	}
 	if err := e.ports.apply(listeners); err != nil {
 		return err
 	}
 	if old := e.current.Swap(next); old != nil {
-		for _, proxy := range old.hosts {
-			proxy.Transport.(*http.Transport).CloseIdleConnections()
+		for host, proxy := range old.hosts {
+			if proxy == next.hosts[host] {
+				continue
+			}
+			if proxy.active.Load() > 0 {
+				if e.retiring == nil {
+					e.retiring = make(map[string][]*backend)
+				}
+				e.retiring[host] = append(e.retiring[host], proxy)
+			}
+			proxy.closeIdle()
 		}
 	}
 	return nil
@@ -96,8 +128,10 @@ func (e *edge) publish(routes []route) error {
 
 // hostName normalizes an optional port before comparing Host with the TLS name.
 func hostName(name string) string {
-	if host, _, err := net.SplitHostPort(name); err == nil {
-		name = host
+	if strings.Contains(name, ":") {
+		if host, _, err := net.SplitHostPort(name); err == nil {
+			name = host
+		}
 	}
 	return strings.ToLower(strings.TrimSuffix(name, "."))
 }
@@ -117,11 +151,12 @@ func (e *edge) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusMisdirectedRequest)
 		return
 	}
-	proxy := e.current.Load().hosts[host]
+	proxy := e.acquire(host)
 	if proxy == nil {
 		http.NotFound(w, r)
 		return
 	}
+	defer e.release(host, proxy)
 	if r.TLS == nil {
 		http.Redirect(w, r, "https://"+host+r.URL.RequestURI(), http.StatusPermanentRedirect)
 		return
@@ -129,8 +164,70 @@ func (e *edge) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	proxy.ServeHTTP(w, r)
 }
 
+// closeIdle retires outbound pools after reload and after the final in-flight response.
+func (p *backend) closeIdle() {
+	p.Transport.(*http.Transport).CloseIdleConnections()
+	p.pool.closeIdle()
+}
+
+// acquire rechecks ownership after taking the reference so a reload cannot miss an active request.
+func (e *edge) acquire(host string) *backend {
+	for {
+		p := e.current.Load().hosts[host]
+		if p == nil {
+			return nil
+		}
+		p.active.Add(1)
+		if e.current.Load().hosts[host] == p {
+			return p
+		}
+		e.release(host, p)
+	}
+}
+
+// release prunes a retired route even if its deploy client exited before requesting a drain.
+func (e *edge) release(host string, p *backend) {
+	if p.active.Add(-1) == 0 && e.current.Load().hosts[host] != p {
+		p.closeIdle()
+		e.drained(host)
+	}
+}
+
+// drained forgets retired upstreams once the last response has been forwarded.
+func (e *edge) drained(host string) bool {
+	e.reload.Lock()
+	defer e.reload.Unlock()
+	list := e.retiring[host]
+	kept := list[:0]
+	for _, p := range list {
+		if p.active.Load() != 0 {
+			kept = append(kept, p)
+		}
+	}
+	if len(kept) == 0 {
+		delete(e.retiring, host)
+		return true
+	}
+	clear(list[len(kept):])
+	e.retiring[host] = kept
+	return false
+}
+
 // control acknowledges a snapshot only after the new routing table is visible.
 func (e *edge) control(w http.ResponseWriter, r *http.Request) {
+	if r.Method == "GET" && r.URL.Path == "/drain" {
+		host := r.URL.Query().Get("domain")
+		if !domain(host) {
+			http.Error(w, "invalid domain", 400)
+			return
+		}
+		if !e.drained(host) {
+			w.WriteHeader(http.StatusAccepted)
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
 	if r.Method == "POST" && r.URL.Path == "/reload" {
 		e.reload.Lock()
 		defer e.reload.Unlock()
@@ -198,17 +295,27 @@ func serveNative(routes []route) error {
 
 // runServers stops accepting traffic on every listener before waiting for active requests.
 func (e *edge) runServers(ctx context.Context, servers []*http.Server) error {
-	failures := make(chan error, len(servers))
+	type service struct {
+		start func() error
+		stop  func(context.Context) error
+	}
+	services := make([]service, 0, len(servers))
 	for _, s := range servers {
 		s.ReadHeaderTimeout = 10 * time.Second
 		s.IdleTimeout = time.Minute
-		go func() {
-			if s.TLSConfig != nil {
-				failures <- s.ListenAndServeTLS("", "")
-			} else {
-				failures <- s.ListenAndServe()
+		svc := service{s.ListenAndServe, s.Shutdown}
+		if s.TLSConfig != nil {
+			start, stop, err := e.tlsService(s)
+			if err != nil {
+				return err
 			}
-		}()
+			svc = service{start, stop}
+		}
+		services = append(services, svc)
+	}
+	failures := make(chan error, len(services))
+	for _, svc := range services {
+		go func() { failures <- svc.start() }()
 	}
 	var failure error
 	select {
@@ -218,8 +325,8 @@ func (e *edge) runServers(ctx context.Context, servers []*http.Server) error {
 	drain, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	done := make(chan error, len(servers))
-	for _, s := range servers {
-		go func() { done <- s.Shutdown(drain) }()
+	for _, svc := range services {
+		go func() { done <- svc.stop(drain) }()
 	}
 	e.drain(drain)
 	for range servers {
@@ -244,4 +351,28 @@ func reloadNative(version string) error {
 		return fmt.Errorf("reload ingress: %s", body)
 	}
 	return nil
+}
+
+// waitNative leaves the old upstream running if requests outlive the handoff budget.
+func waitNative(host string) error {
+	if !native() || !domain(host) {
+		return errors.New("drain requires native ingress and --domain")
+	}
+	c := http.Client{Timeout: time.Second, Transport: &http.Transport{DisableKeepAlives: true}}
+	deadline := time.Now().Add(30 * time.Second)
+	for time.Now().Before(deadline) {
+		resp, err := c.Get("http://127.0.0.1:18081/drain?domain=" + host)
+		if err != nil {
+			return err
+		}
+		resp.Body.Close()
+		if resp.StatusCode == 204 {
+			return nil
+		}
+		if resp.StatusCode != 202 {
+			return fmt.Errorf("drain: %s", resp.Status)
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	return fmt.Errorf("requests still active on %s", host)
 }

@@ -13,9 +13,9 @@ type replyReader struct{ conn *net.UDPConn }
 func newReader(conn *net.UDPConn) (*replyReader, error) { return &replyReader{conn}, nil }
 
 // receive keeps full datagram capacity during a blocking read.
-func (r *replyReader) receive() (*datagram, int, error) {
-	buf := repliesPool.Get().(*datagram)
-	n, err := r.conn.Read(buf[:])
+func (r *replyReader) receive() (*readBuffer, int, error) {
+	buf := repliesPool.Get().(*readBuffer)
+	n, err := r.conn.Read(buf.data)
 	if err != nil {
 		repliesPool.Put(buf)
 		return nil, 0, err

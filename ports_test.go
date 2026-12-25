@@ -122,8 +122,26 @@ func TestTCPPortSwap(t *testing.T) {
 	next, backend := open(second)
 	defer next.Close()
 	defer backend.Close()
-	if err := e.ports.apply(nil); err != nil {
-		t.Fatal(err)
+	drained := make(chan struct{})
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	go func() { e.drain(ctx); close(drained) }()
+	for {
+		e.reload.Lock()
+		stopped := e.ports.stopped
+		e.reload.Unlock()
+		if stopped {
+			break
+		}
+		if ctx.Err() != nil {
+			t.Fatal("listener did not stop")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	select {
+	case <-drained:
+		t.Fatal("drain returned with live TCP streams")
+	default:
 	}
 	for _, pair := range [][2]net.Conn{{c, peer}, {next, backend}} {
 		if _, err := pair[0].Write([]byte("ok")); err != nil {
@@ -133,6 +151,16 @@ func TestTCPPortSwap(t *testing.T) {
 		if _, err := io.ReadFull(pair[1], buf[:]); err != nil || string(buf[:]) != "ok" {
 			t.Fatal(err)
 		}
+		pair[0].Close()
+		pair[1].Close()
+	}
+	select {
+	case <-drained:
+		if ctx.Err() != nil {
+			t.Fatal("drain exceeded deadline")
+		}
+	case <-ctx.Done():
+		t.Fatal("drain did not release closed streams")
 	}
 }
 

@@ -5,3 +5,12 @@
 !internal/
 !internal/transport/
 !internal/transport/*.go
+!pooled.work
+!pooled.work.sum
+!pooled/
+!pooled/*.go
+!pooled/go.mod
+!pooled/go.sum
+!pooled/overlay.json
+!pooled/native/
+!pooled/native/*.go

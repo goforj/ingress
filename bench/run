@@ -2,6 +2,7 @@
 """Run the isolated ingress lab or regenerate a report from recorded samples."""
 
 import argparse
+import base64
 import contextlib
 import datetime
 import hashlib
@@ -78,9 +79,11 @@ def command(folder, host):
         sp.run(["ssh", host, f"rm -rf -- {remote}"], check=True)
 
 
-def package_native(folder):
+def package_native(folder, profile=False):
     root = ROOT.parent
     with tarfile.open(folder / "native.tar", "w", format=tarfile.USTAR_FORMAT) as tar:
+        if profile:
+            tar.add(ROOT / "profile.go.tmpl", arcname="bench_profile.go")
         for pattern in (
             "Dockerfile",
             ".dockerignore",
@@ -88,6 +91,12 @@ def package_native(folder):
             "go.sum",
             "*.go",
             "internal/transport/*.go",
+            "pooled.work*",
+            "pooled/go.mod",
+            "pooled/go.sum",
+            "pooled/*.go",
+            "pooled/overlay.json",
+            "pooled/native/*.go",
         ):
             for path in sorted(root.glob(pattern)):
                 tar.add(path, arcname=path.relative_to(root))
@@ -105,6 +114,8 @@ def run(args, baseline):
         if line.startswith("FROM nginx:")
     )
     workload = hashlib.sha256()
+    if args.profile:
+        workload.update((ROOT / "profile.go.tmpl").read_bytes())
     if args.native:
         workload.update(b"native-image-v1")
     for name in ("driver.go", "fixture.go", "nginx.conf", "worker.py"):
@@ -129,9 +140,11 @@ def run(args, baseline):
     with tempfile.TemporaryDirectory() as tmp:
         folder = Path(tmp)
         if args.native:
-            package_native(folder)
+            package_native(folder, args.profile)
         plan = dict(
             native=args.native,
+            pooled=args.pooled,
+            profile=args.profile,
             schema=1,
             workload=workload.hexdigest(),
             started=timestamp,
@@ -153,6 +166,13 @@ def run(args, baseline):
         ):
             for line in proc.stdout:
                 row = json.loads(line)
+                if row["kind"] == "sample" and "cpu_profile" in row:
+                    filename = f"{row['mode']}-{row['trial']}.cpu.pprof"
+                    path = (dest / "samples.jsonl").with_name(filename)
+                    path.write_bytes(
+                        base64.b64decode(row.pop("cpu_profile"), validate=True)
+                    )
+                    line = json.dumps(row) + "\n"
                 if row["kind"] == "start":
                     print(
                         f"Trial {row['trial']}  {row['mode']}  {row['engine']}",
@@ -212,7 +232,18 @@ def main():
         metavar="NAME",
         help="Save a passing run under bench/records/NAME for Git",
     )
+    parser.add_argument(
+        "--profile",
+        action="store_true",
+        help="Collect Go proxy CPU profiles and runtime counters. Implies --native.",
+    )
+    parser.add_argument(
+        "--pooled",
+        action="store_true",
+        help="Benchmark the opt-in native image with pooled HTTP/1.1. Implies --native.",
+    )
     args = parser.parse_args()
+    args.native |= args.profile or args.pooled
     if args.report and (
         args.native
         or args.host
@@ -221,7 +252,7 @@ def main():
         or args.repeat is not None
     ):
         parser.error(
-            "--report reads saved settings. Omit --host, --cases, --seconds and --repeat."
+            "--report reads saved settings. Omit --native, --pooled, --profile, --host, --cases, --seconds and --repeat."
         )
     if args.cases and len(set(args.cases)) != len(args.cases):
         parser.error("Use --repeat to repeat workloads")
@@ -232,6 +263,9 @@ def main():
         if args.compare and not args.report:
             plan, _, samples = load(args.compare)
             baseline = plan
+            args.profile |= plan.get("profile", False)
+            if not args.native:
+                args.pooled = plan.get("pooled", False)
             args.native = args.native or plan.get("native", False)
 
             if not all(map(passed, samples)):

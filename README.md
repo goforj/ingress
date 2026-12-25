@@ -75,6 +75,18 @@ Use a trusted build. The CLI uses the local image in place of the verified relea
 
 The native server uses Go's HTTP reverse proxy for HTTP/1.1 and HTTP/2 clients. It starts ACME issuance on the first TLS handshake for a registered name and stores certificates under `/data/go-acme`. The first connection may need a retry. During a route update, active requests finish on their current upstream. On shutdown the server allows up to 30 seconds for HTTP requests to finish. Upgraded connections such as WebSockets must reconnect after a restart.
 
+### Try pooled HTTP/1.1 forwarding
+
+Build this experimental variant on the deployment host to reuse request buffers and upstream connections across HTTP/1.1 requests.
+
+```sh
+docker build --target pooled -t forj-ingress:pooled .
+```
+
+For the first deployment, set `FORJ_INGRESS_IMAGE=forj-ingress:pooled` in the command above. Both Go images use the same routes, certificate storage, TCP and UDP listeners, and management commands. HTTP/2 and protocol upgrades such as WebSockets still use Go's standard reverse proxy.
+
+The pooled path accepts GET, HEAD, POST, PUT, PATCH, DELETE and OPTIONS. Other HTTP/1.1 methods receive 405. It allows up to 2,048 concurrent connections on the TLS server and 1,024 upstream connections per route. Use `forj-ingress:go` for the standard HTTP implementation. Changing the image on an existing host requires recreating the proxy with its data volume, published ports and Project networks.
+
 ## Forward TCP and UDP
 
 Use the native Go image. Docker must publish each protocol and port when the container starts. For a fresh host that also needs HTTPS, create the shared container once before the first deployment.
@@ -118,6 +130,15 @@ For the native image, run `./smoke.sh forj-ingress:go`. Set `TEST_RENEWAL=1` to 
 
 The HTTPS smoke test uses a private ACME server on a temporary Docker network. Run `./bench/smoke-ports` on a Linux Docker host with Go 1.26 or later and OpenSSL to test TCP and UDP on the native image. Both tests leave host ports unpublished.
 
-The lab and native image share the TCP and UDP relay code. The lab configures two UDP receive queues and a fixed backend. The native image uses one socket per listener and refreshes Docker DNS. The HTTP benchmark uses a separate fasthttp implementation.
+The lab and both Go images share the TCP and UDP relays. The lab uses a fixed backend. The deployed images refresh Docker DNS and select the upstream from the live route table.
+
+The pooled module requires Go 1.26 or later. The build overlay keeps the standard server compatible with Go 1.25. Run these checks from the repository root to exercise the shared forwarding code and its integration with TLS and live routes.
+
+```sh
+go -C pooled test -race ./...
+GOWORK="$PWD/pooled.work" go test -race -tags pooled -overlay=pooled/overlay.json ./...
+./smoke.sh forj-ingress:pooled
+./bench/smoke-ports forj-ingress:pooled
+```
 
 To measure Go and NGINX on the same private Docker network, [run the ingress benchmarks](bench/README.md) or [read the recorded Linux results](bench/records/linux-amd64-stream/report.md).

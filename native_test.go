@@ -62,7 +62,11 @@ func TestNativeRouteSwap(t *testing.T) {
 	case <-time.After(3 * time.Second):
 		t.Fatal("upstream not reached")
 	}
+	r.Upstream = "other-web:3000"
 	publish(next.Listener.Addr().String())
+	if e.drained(r.Domain) || !e.drained("unrelated.test") {
+		t.Fatal("wrong drain state")
+	}
 	if err := e.publish([]route{r, r}); err == nil {
 		t.Fatal("accepted invalid snapshot")
 	}
@@ -72,6 +76,9 @@ func TestNativeRouteSwap(t *testing.T) {
 	close(release)
 	if w := <-out; w.Body.String() != "old" {
 		t.Fatal(w.Body.String())
+	}
+	if !e.drained(r.Domain) {
+		t.Fatal("old request still tracked")
 	}
 	if err := e.publish([]route{}); err != nil {
 		t.Fatal(err)

@@ -145,6 +145,69 @@ def detail(key, items, prior):
     return f"| {mode} | {engine} | {items[0]['clients']} | {rate} | {mid('p50_us') / 1000:.2f} | {mid('p99_us') / 1000:.2f} | {event} | {peak:.1f} | {errors}{status} |{change}"
 
 
+def cpu_breakdown(rows):
+    if not all(
+        "user_cpu_seconds" in row and "system_cpu_seconds" in row for row in rows
+    ):
+        return []
+    lines = [
+        "",
+        "## Proxy CPU per verified operation",
+        "",
+        "Median microseconds of CPU time across trials, measured in the proxy container after warmup. Failed trials are marked FAIL.",
+        "",
+        "| Workload | Proxy | User µs | Kernel µs |",
+        "|---|---|---:|---:|",
+    ]
+    for (mode, engine), items in group(rows).items():
+        if not all(map(passed, items)):
+            lines.append(f"| {mode} | {engine} | FAIL | FAIL |")
+            continue
+        user, system = (
+            median(row[field] * 1e6 / row["verified"] for row in items)
+            for field in ("user_cpu_seconds", "system_cpu_seconds")
+        )
+        lines.append(f"| {mode} | {engine} | {user:.2f} | {system:.2f} |")
+    return lines
+
+
+def profiles(rows, baseline=None):
+    lines = [
+        "",
+        "## Go proxy profiles",
+        "",
+        (
+            "Counters cover the timed interval after warmup, including profiling overhead. "
+            "Linux syscr and syscw count read and write calls and omit some socket operations. "
+            "Only Go runs with CPU sampling, so use an unprofiled run for throughput comparisons."
+        ),
+        "",
+        ("| Run " if baseline else "")
+        + "| Case | Trial | Allocs/op | B/op | GC cycles | GC CPU ms | Pause ms | syscr/op | syscw/op |",
+        ("|---" if baseline else "") + "|---|---:|---:|---:|---:|---:|---:|---:|---:|",
+    ]
+    runs = (
+        [("| Baseline ", baseline), ("| Current ", rows)] if baseline else [("", rows)]
+    )
+    for prefix, samples in runs:
+        for row in samples:
+            if row["engine"] != "go":
+                continue
+            count = row["verified"]
+            if not count:
+                lines.append(
+                    f"{prefix}| {row['mode']} | {row['trial']} | FAIL | | | | | | |"
+                )
+                continue
+            lines.append(
+                f"{prefix}| {row['mode']} | {row['trial']} | {row['proxy_allocs'] / count:.5f} | "
+                f"{row['proxy_bytes'] / count:.2f} | {row['gc_cycles']} | "
+                f"{row['gc_cpu_seconds'] * 1000:.2f} | {row['pause_ns'] / 1e6:.3f} | "
+                f"{row['syscr'] / count:.2f} | {row['syscw'] / count:.2f} |"
+            )
+    return lines
+
+
 def render(folder, baseline=None):
     plan, host, rows = load(folder)
     prior = {}
@@ -172,7 +235,7 @@ def render(folder, baseline=None):
     ]
     if plan.get("native"):
         lines += [
-            f"Native Go image `{plan['native_image']}` against the pinned NGINX lab configuration. HTTP measures verified redirects to HTTPS.",
+            f"Native Go image ({'pooled' if plan.get('pooled') else 'standard'}) `{plan['native_image']}` against the pinned NGINX lab configuration. HTTP measures verified redirects to HTTPS.",
             "",
         ]
     lines += summary(rows)
@@ -189,6 +252,9 @@ def render(folder, baseline=None):
     ]
     for key, items in group(rows).items():
         lines.append(detail(key, items, prior))
+    lines += cpu_breakdown(rows)
+    if plan.get("profile"):
+        lines += profiles(rows, data if prior else None)
     (folder / ("comparison.md" if prior else "report.md")).write_text(
         "\n".join(lines) + "\n"
     )
