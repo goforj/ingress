@@ -99,6 +99,13 @@ func (c *client) exchange(q request, mode string) (time.Duration, error) {
 		return 0, err
 	}
 	defer res.Body.Close()
+	if mode == "redirect" {
+		if res.StatusCode != 308 || res.Header.Get("Location") != "https://fixture.test/" {
+			return 0, fmt.Errorf("unexpected redirect %d", res.StatusCode)
+		}
+		_, err := io.Copy(io.Discard, res.Body)
+		return 0, err
+	}
 	if res.StatusCode != q.status {
 		return 0, fmt.Errorf("unexpected HTTP status %d", res.StatusCode)
 	}
@@ -151,7 +158,8 @@ func (h *histogram) percentile(total, p uint64) int {
 
 // runClient confines the driver to the proxy alias in the disposable network.
 func runClient() {
-	if len(os.Args) != 5 {
+	native := len(os.Args) == 6 && os.Args[5] == "native"
+	if len(os.Args) != 5 && !native {
 		log.Fatal("expected workload, clients and duration")
 	}
 	mode := os.Args[2]
@@ -174,6 +182,15 @@ func runClient() {
 		log.Fatal(err)
 	}
 	ip := ips[0].String()
+	httpPort, tlsPort := ":8080", ":8443"
+	if native {
+		// Offer TLS 1.2 suites so autocert recognizes ECDSA support. Require TLS 1.3 below.
+		conf.MinVersion = tls.VersionTLS12
+		httpPort, tlsPort = ":80", ":443"
+		if mode == "http" {
+			mode = "redirect"
+		}
+	}
 	dial := func(c *client) error {
 		d := net.Dialer{Timeout: 5 * time.Second}
 		var err error
@@ -182,12 +199,16 @@ func runClient() {
 			c.conn, err = d.Dial("udp4", ip+":9000")
 		case "tcp", "hold", "hold50k":
 			c.conn, err = d.Dial("tcp4", ip+":9000")
-		case "http":
-			c.conn, err = d.Dial("tcp4", ip+":8080")
+		case "http", "redirect":
+			c.conn, err = d.Dial("tcp4", ip+httpPort)
 		default:
-			c.conn, err = tls.DialWithDialer(&d, "tcp4", ip+":8443", conf)
+			c.conn, err = tls.DialWithDialer(&d, "tcp4", ip+tlsPort, conf)
 		}
 		if err == nil {
+			if tc, ok := c.conn.(*tls.Conn); ok && tc.ConnectionState().Version != tls.VersionTLS13 {
+				c.conn.Close()
+				return fmt.Errorf("expected TLS 1.3")
+			}
 			c.reader.Reset(c.conn)
 		}
 		return err

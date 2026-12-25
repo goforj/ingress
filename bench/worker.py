@@ -6,6 +6,7 @@ import os
 import platform
 import signal
 import subprocess as sp
+import sys
 import time
 import uuid
 from pathlib import Path
@@ -62,7 +63,9 @@ def container(network, role, image, *args):
         cmd += ["-v", f"{Path.cwd()}/cert/cert.pem:/lab/cert.pem:ro"]
     else:
         cmd.append("-d")
-    if args == ("nginx",):
+    if args == ("native",):
+        cmd += ["-v", f"{Path.cwd()}/data:/data", network]
+    elif args == ("nginx",):
         cmd += [
             "--entrypoint",
             "nginx",
@@ -87,6 +90,24 @@ def container(network, role, image, *args):
             time.sleep(0.5)
             if docker("inspect", "-f", "{{.State.Running}}", name) != "true":
                 raise RuntimeError(docker("logs", name))
+            if args == ("native",):
+                for flag, value in [
+                    ("--domain", "fixture.test"),
+                    ("--listen", "tcp:9000"),
+                    ("--listen", "udp:9000"),
+                ]:
+                    docker(
+                        "exec",
+                        name,
+                        "ingress",
+                        "register",
+                        "--project",
+                        "lab",
+                        flag,
+                        value,
+                        "--upstream",
+                        "backend:7000",
+                    )
             yield name
     finally:
         docker("rm", "-f", name)
@@ -96,10 +117,25 @@ def measure(network, plan, engine, mode, clients):
     image = plan["image"]
     limit = max(2048, clients * 2)
     config = Path("nginx.conf").read_text()
+    if plan.get("native"):
+        config = (
+            config.replace("listen 8080;", "listen 443 ssl;")
+            .replace("listen 8443 ssl;", "")
+            .replace(
+                "http {",
+                "http {\n server { listen 80; return 308 https://$host$request_uri; }",
+            )
+            .replace(
+                "proxy_set_header Connection",
+                "proxy_set_header Host $host;\n   proxy_set_header X-Real-IP $remote_addr;\n   proxy_set_header X-Forwarded-Port 443;\n   proxy_set_header Connection",
+            )
+        )
     Path("active.conf").write_text(
         config.replace("worker_connections 2048", f"worker_connections {limit}")
     )
     args = ["nginx"] if engine == "nginx" else []
+    if plan.get("native") and engine == "go":
+        args = ["native"]
     with container(network, "proxy", image, *args) as proxy:
         group = cgroup(proxy)
 
@@ -107,9 +143,21 @@ def measure(network, plan, engine, mode, clients):
             return int((group / "cpu.stat").read_text().split()[1])
 
         with container(
-            network, "client", image, mode, str(clients), str(plan["seconds"])
+            network,
+            "client",
+            image,
+            mode,
+            str(clients),
+            str(plan["seconds"]),
+            *(["native"] if plan.get("native") else []),
         ) as proc:
             if proc.stdout.readline().strip() != "ready":
+                print(
+                    sp.check_output(
+                        ["docker", "logs", proxy], stderr=sp.STDOUT, text=True
+                    )[:500],
+                    file=sys.stderr,
+                )
                 raise RuntimeError(f"{engine} {mode} warmup failed")
             before = cpu()
             peak = 0
@@ -177,6 +225,35 @@ def main():
     network = "ingress-bench-" + uuid.uuid4().hex[:12]
     docker("network", "create", "--internal", network)
     try:
+        if plan.get("native"):
+            cache = Path(
+                "data/go-acme/https:%2F%2Facme-v02.api.letsencrypt.org%2Fdirectory"
+            )
+            cache.mkdir(parents=True)
+            (cache / "fixture.test").write_bytes(
+                Path("cert/key.pem").read_bytes() + Path("cert/cert.pem").read_bytes()
+            )
+            with open("native.tar", "rb") as archive:
+                sp.run(
+                    [
+                        "docker",
+                        "build",
+                        "--quiet",
+                        "--target",
+                        "native",
+                        "-t",
+                        network,
+                        "-",
+                    ],
+                    stdin=archive,
+                    stdout=sp.DEVNULL,
+                    check=True,
+                    timeout=300,
+                )
+            emit(
+                kind="image",
+                id=docker("image", "inspect", "--format", "{{.Id}}", network),
+            )
         with container(network, "backend", image):
             for i in range(plan["repeat"]):
                 engines = ["go", "nginx"] if i % 2 == 0 else ["nginx", "go"]
@@ -208,6 +285,8 @@ def main():
                         )
     finally:
         docker("network", "rm", network)
+        if plan.get("native"):
+            sp.run(["docker", "image", "rm", network], stdout=sp.DEVNULL, check=False)
 
 
 if __name__ == "__main__":

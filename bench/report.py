@@ -170,6 +170,11 @@ def render(folder, baseline=None):
         f"Trials per proxy: {plan['repeat']}. Timed workloads run for {plan['seconds']} s. Churn uses 15,000 fresh TLS connections. Values are medians across trials, with total errors and maximum sampled memory.",
         "",
     ]
+    if plan.get("native"):
+        lines += [
+            f"Native Go image `{plan['native_image']}` against the pinned NGINX lab configuration. HTTP measures verified redirects to HTTPS.",
+            "",
+        ]
     lines += summary(rows)
     if prior:
         lines += [

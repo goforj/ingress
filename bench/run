@@ -11,6 +11,7 @@ import platform
 import re
 import subprocess as sp
 import sys
+import tarfile
 import tempfile
 from pathlib import Path
 
@@ -77,6 +78,21 @@ def command(folder, host):
         sp.run(["ssh", host, f"rm -rf -- {remote}"], check=True)
 
 
+def package_native(folder):
+    root = ROOT.parent
+    with tarfile.open(folder / "native.tar", "w", format=tarfile.USTAR_FORMAT) as tar:
+        for pattern in (
+            "Dockerfile",
+            ".dockerignore",
+            "go.mod",
+            "go.sum",
+            "*.go",
+            "internal/transport/*.go",
+        ):
+            for path in sorted(root.glob(pattern)):
+                tar.add(path, arcname=path.relative_to(root))
+
+
 def run(args, baseline):
     if not args.host and platform.system() != "Linux":
         raise ValueError("Use --host USER@HOST to run on a Linux Docker host")
@@ -89,6 +105,8 @@ def run(args, baseline):
         if line.startswith("FROM nginx:")
     )
     workload = hashlib.sha256()
+    if args.native:
+        workload.update(b"native-image-v1")
     for name in ("driver.go", "fixture.go", "nginx.conf", "worker.py"):
         workload.update((ROOT / name).read_bytes())
     if args.compare:
@@ -110,7 +128,10 @@ def run(args, baseline):
     print(f"Recording {dest}", flush=True)
     with tempfile.TemporaryDirectory() as tmp:
         folder = Path(tmp)
+        if args.native:
+            package_native(folder)
         plan = dict(
+            native=args.native,
             schema=1,
             workload=workload.hexdigest(),
             started=timestamp,
@@ -119,7 +140,7 @@ def run(args, baseline):
             seconds=args.seconds,
             repeat=args.repeat,
             commit=output("git", "rev-parse", "HEAD"),
-            dirty=bool(output("git", "status", "--porcelain", "--", ".")),
+            dirty=bool(output("git", "status", "--porcelain", "--", "..")),
             **build(folder, args.host),
         )
         data = json.dumps(plan, indent=2) + "\n"
@@ -138,6 +159,12 @@ def run(args, baseline):
                         flush=True,
                     )
                 else:
+                    if row["kind"] == "image":
+                        plan["native_image"] = row["id"]
+                        (dest / "plan.json").write_text(
+                            json.dumps(plan, indent=2) + "\n"
+                        )
+                        continue
                     samples.write(line)
                     samples.flush()
                     if row["kind"] == "sample":
@@ -157,6 +184,11 @@ def run(args, baseline):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--native",
+        action="store_true",
+        help="Build and benchmark the deployable Go image. HTTP checks redirects.",
+    )
     parser.add_argument("--host", help="SSH destination for the Linux Docker host")
     parser.add_argument(
         "--cases",
@@ -182,7 +214,11 @@ def main():
     )
     args = parser.parse_args()
     if args.report and (
-        args.host or args.cases or args.seconds is not None or args.repeat is not None
+        args.native
+        or args.host
+        or args.cases
+        or args.seconds is not None
+        or args.repeat is not None
     ):
         parser.error(
             "--report reads saved settings. Omit --host, --cases, --seconds and --repeat."
@@ -196,6 +232,7 @@ def main():
         if args.compare and not args.report:
             plan, _, samples = load(args.compare)
             baseline = plan
+            args.native = args.native or plan.get("native", False)
 
             if not all(map(passed, samples)):
                 parser.error("Baseline contains failed samples")
