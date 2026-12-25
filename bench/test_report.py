@@ -112,6 +112,17 @@ class Reports(unittest.TestCase):
         with self.assertRaises(ValueError):
             report.render(source, bad)
 
+    def test_record_comparison(self):
+        source = self.sample()
+        baseline = self.sample("control", rate=10, verified=20)
+        dest = report.record(source, self.root, "candidate", baseline)
+        self.assertIn("+100.0%", (dest / "comparison.md").read_text())
+        with self.assertRaises(ValueError):
+            report.record(
+                source, self.root, "mismatch", self.sample("other", host="arm64")
+            )
+        self.assertFalse((self.root / "mismatch").exists())
+
     def test_mismatched_workloads(self):
         plan = report.load(self.sample())[0]
         for key in ("repeat", "seconds", "image", "cases", "workload"):

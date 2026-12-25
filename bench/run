@@ -218,7 +218,7 @@ def main():
             ok = render(dest, args.compare)
         print("Report", dest / ("comparison.md" if args.compare else "report.md"))
         if ok and args.record:
-            print("Recorded", record(dest, ROOT / "records", args.record))
+            print("Recorded", record(dest, ROOT / "records", args.record, args.compare))
         return 0 if ok else 1
     except (
         KeyError,

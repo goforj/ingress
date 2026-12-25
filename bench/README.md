@@ -1,9 +1,9 @@
 # Compare Go and NGINX ingress
 
-Run the [recorded Linux workloads](records/linux-amd64/report.md) against the current Go candidate. Replace `docker@lab` with your SSH destination. Run all examples from the repository root.
+Run the [recorded Linux workloads](records/linux-amd64-stream/report.md) against the current Go candidate. See [what changed with pooled streaming](records/linux-amd64-stream/comparison.md) for a comparison with the [original baseline](records/linux-amd64/report.md). Replace `docker@lab` with your SSH destination. Run all examples from the repository root.
 
 ```sh
-./bench/run --host docker@lab --compare bench/records/linux-amd64
+./bench/run --host docker@lab --compare bench/records/linux-amd64-stream
 ```
 
 Use the same machine for comparisons. On a different machine, establish a baseline there first.
@@ -69,7 +69,7 @@ Use the path printed by a previous run to compare it offline or promote it to a 
 ./bench/run --report "$run_dir" --record candidate-1
 ```
 
-Only passing runs can become named records. Each name is unique. Commit the directory under `bench/records/` to share it. The timestamped results stay local. A comparison requires matching host metadata, image, workload fingerprint, case order, concurrency, duration and trial count.
+Combine `--compare` and `--record` to keep the comparison with the new record. Only passing runs can become named records. Each name is unique. Commit the directory under `bench/records/` to share it. The timestamped results stay local. A comparison requires matching host metadata, image, workload fingerprint, case order, concurrency, duration and trial count.
 
 ## Interpret the numbers
 

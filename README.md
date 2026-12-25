@@ -67,4 +67,4 @@ docker build -t forj-ingress:dev .
 
 The smoke test uses a private ACME server on a temporary Docker network. It publishes no ports.
 
-To measure Go and NGINX on the same private Docker network, [run the ingress benchmarks](bench/README.md) or [read the recorded Linux results](bench/records/linux-amd64/report.md).
+To measure Go and NGINX on the same private Docker network, [run the ingress benchmarks](bench/README.md) or [read the recorded Linux results](bench/records/linux-amd64-stream/report.md).

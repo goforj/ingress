@@ -71,7 +71,7 @@ def record_path(root, name):
     return dest
 
 
-def record(folder, root, name):
+def record(folder, root, name, baseline=None):
     dest = record_path(root, name)
     dest.mkdir(parents=True)
     try:
@@ -79,6 +79,8 @@ def record(folder, root, name):
             shutil.copyfile(folder / file, dest / file)
         if not render(dest):
             raise ValueError("Cannot promote a failed run to a baseline")
+        if baseline:
+            render(dest, baseline)
     except BaseException:
         shutil.rmtree(dest)
         raise
