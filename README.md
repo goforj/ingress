@@ -236,20 +236,39 @@ The client used 512 persistent TLS 1.3 connections to fetch 1 KiB responses over
 
 ### HTTP redirects with the pooled listener
 
-On Linux, GoForj shares a fasthttp parser and response buffers per worker for complete GET redirects to registered hosts. Split requests, pipelining, bodies and certificate challenges use the full HTTP server. Both paths check current routes and retain the configured header limit.
+On Linux, GoForj uses the full fasthttp server for up to two open connections per Go processor. Additional connections share a parser and response buffers per worker for complete GET redirects to registered hosts. Split requests, pipelining, bodies and certificate challenges use the full server. Both paths check current routes and retain the configured header limit.
 
 Each cell shows **redirects/s, p99 latency (ms) and peak memory (MiB)**. The client checked the status and HTTPS destination for `GET /`. Each proxy had two CPUs. The 64-client and 512-client runs used clean baselines and four eight-second trials. The four-client check used two four-second trials. All runs alternated proxy order.
 
 | Persistent clients | GoForj | Traefik | Caddy | NGINX |
 |---|---:|---:|---:|---:|
 | [4, Before](bench/records/redirect-4-recycle/report.md) | 226,293 / 0.04 / 7.41 | 133,682 / 0.13 / 39.88 | 136,580 / 0.13 / 24.40 | 264,062 / 0.04 / 4.91 |
-| [4, Shared workers](bench/records/redirect-4-shared/comparison.md) | 287,614 / 0.03 / 7.70 | 134,021 / 0.12 / 40.44 | 138,516 / 0.13 / 24.89 | 266,705 / 0.03 / 5.12 |
+| [4, Shared workers](bench/records/redirect-4-crossover/comparison.md) | 223,259 / 0.04 / 7.68 | 131,687 / 0.13 / 37.54 | 137,410 / 0.13 / 24.57 | 265,209 / 0.04 / 5.14 |
 | [64, Before](bench/records/redirect-64-clean/report.md) | 384,673 / 0.27 / 8.68 | 147,005 / 1.86 / 47.00 | 150,051 / 1.88 / 24.76 | 412,471 / 0.21 / 6.20 |
-| [64, Shared workers](bench/records/redirect-64-shared/comparison.md) | 451,306 / 0.28 / 8.88 | 148,445 / 1.83 / 42.99 | 150,330 / 1.87 / 24.62 | 410,667 / 0.21 / 5.89 |
+| [64, Shared workers](bench/records/redirect-64-crossover/comparison.md) | 429,052 / 0.31 / 8.52 | 147,061 / 1.86 / 45.01 | 150,067 / 1.88 / 25.12 | 410,578 / 0.21 / 6.13 |
 | [512, Before](bench/records/redirect-512-clean/report.md) | 391,319 / 1.84 / 17.00 | 132,596 / 10.11 / 66.20 | 151,167 / 6.66 / 39.75 | 402,533 / 1.75 / 9.59 |
-| [512, Shared workers](bench/records/redirect-512-shared/comparison.md) | 457,625 / 1.74 / 12.50 | 132,880 / 10.01 / 67.48 | 151,311 / 6.58 / 37.93 | 403,202 / 1.78 / 9.69 |
+| [512, Shared workers](bench/records/redirect-512-crossover/comparison.md) | 453,439 / 1.70 / 12.50 | 132,805 / 10.12 / 67.96 | 151,292 / 6.61 / 39.48 | 401,114 / 1.72 / 9.81 |
 
-[Reproduce the worker comparison](bench/README.md#shared-redirect-workers) · [Earlier writer reuse](bench/records/redirect-512-recycle/comparison.md) · [Scheduling comparison](bench/README.md#redirect-scheduling) · [Profile memory under load](bench/README.md#profile-memory-under-load)
+[Reproduce the worker comparison](bench/README.md#shared-redirect-workers) · [TLS/API idle-wait check](bench/records/tls-api-runtime-poller/comparison.md) · [Earlier writer reuse](bench/records/redirect-512-recycle/comparison.md) · [Profile memory under load](bench/README.md#profile-memory-under-load)
+
+### Complete workload sweep
+
+The [complete two-trial sweep](bench/observations/runtime-sweep/report.md) verified every GoForj operation, including transfers, event streams, fresh TLS connections, raw relays and 10,000 idle connections. Timed cases ran for five seconds per trial. Each cell shows verified operations per second, except the idle row, which shows verified connections.
+
+Traefik's UDP control had 541 verification errors. FAIL retains that failure in the table. Stock Caddy has no raw TCP or UDP listener.
+
+| Workload | GoForj | Traefik | Caddy | NGINX |
+|---|---:|---:|---:|---:|
+| HTTPS, 1 KiB | 114,208 | 49,876 | 37,738 | 114,331 |
+| Mixed API | 135,861 | 57,406 | 41,991 | 134,223 |
+| Upload, 1 MiB | 3,110 | 3,024 | 2,896 | 2,171 |
+| Download, 1 MiB | 2,512 | 2,454 | 2,444 | 1,209 |
+| Event streams | 314 | 314 | 313 | 310 |
+| Fresh TLS connections | 8,296 | 6,948 | 6,553 | 5,833 |
+| HTTP redirects | 429,032 | 147,353 | 148,203 | 408,355 |
+| TCP relay | 178,606 | 135,229 | N/A | 164,481 |
+| UDP echoes | 235,955 | FAIL (541 errors) | N/A | 203,456 |
+| 10,000 idle connections | 10,000 | 10,000 | N/A | 10,000 |
 
 ### Mixed API and HTTPS with a larger upstream buffer
 

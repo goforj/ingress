@@ -489,6 +489,13 @@ func TestPooledHTTPChallenge(t *testing.T) {
 			t.Error(err)
 		}
 	})
+	for range 2 * runtime.GOMAXPROCS(0) {
+		idle, err := net.Dial("tcp4", l.Addr().String())
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer idle.Close()
+	}
 	c, err := net.Dial("tcp4", l.Addr().String())
 	if err != nil {
 		t.Fatal(err)

@@ -141,22 +141,34 @@ go tool pprof -top "$run_dir/http-1.cpu.pprof"
 
 The [512-client snapshot](records/redirect-512-heap/report.md#go-memory-snapshot) measured 5.23 MiB of live heap objects and 3.06 MiB of Go stacks. The sampled heap attributed about 2.15 MiB to buffered readers, 1.13 MiB to the CPU profiler and 0.99 MiB to request contexts. Heap profiles estimate allocations. The report reads the totals from the Go runtime.
 
+The [shared-worker snapshot](records/redirect-runtime-heap/report.md#go-memory-snapshot) measured 1.81 MiB of live heap objects and 1.00 MiB of Go stacks at the same concurrency. Its four-proxy comparison includes the original snapshot. Both include profiling overhead.
+
 The forced collection and profiling work affect timing, allocations and peak memory. Use an unprofiled run to compare proxies. Named records keep the memory totals and omit both binary profiles. To capture fresh profiles with the recorded settings, run `./bench/run --host docker@lab --compare bench/records/redirect-512-heap`. CPU profiles from before the probe changed still replay offline. Record a new baseline for live CPU comparisons when the workload digest changes.
 
 ### Shared redirect workers
 
-On Linux, the pooled image shares a fasthttp parser and response buffers per worker for complete GET redirects to registered hosts. The worker parses each request with fasthttp and uses the same redirect handler as the full server. Each request checks the current route table. The configured header capacity, connection limit, read timeout and idle timeout still apply.
+On Linux, the pooled image uses the full fasthttp server for up to two open connections per Go processor. Additional connections share a parser and response buffers per worker for complete GET redirects to registered hosts. The worker parses each request with fasthttp and uses the same redirect handler as the full server. Each request checks the current route table. The configured header capacity, connection limit, read timeout and idle timeout still apply.
+
+Workers start after their first socket arrives and park through Go's network poller while idle. A blocking poll syscall can keep a Go processor unavailable to other listeners until the runtime reclaims it. The [idle-wait comparison](records/tls-api-runtime-poller/comparison.md) includes the resulting TLS/API regression and the correction. The [original-source control](records/tls-api-original-clean/report.md) checks performance before shared redirect workers.
 
 Split requests, pipelining, request bodies, unknown hosts and certificate challenges move to the full server with their original bytes. A blocked response writer finishes independently before the socket returns to a worker. Shutdown waits for those writes and for active requests delegated to the full server.
 
-The [64-client comparison](records/redirect-64-shared/comparison.md) and [512-client comparison](records/redirect-512-shared/comparison.md) each used four eight-second trials. The clean baselines ran on the same host. A [four-client check](records/redirect-4-shared/comparison.md) used two four-second trials against the earlier writer-reuse baseline. The README includes throughput, p99 and peak memory for all four proxies side by side. To repeat either comparison with a clean baseline, use its record.
+The [64-client comparison](records/redirect-64-crossover/comparison.md) and [512-client comparison](records/redirect-512-crossover/comparison.md) each used four eight-second trials. The clean baselines ran on the same host. A [four-client check](records/redirect-4-crossover/comparison.md) used two four-second trials against the earlier writer-reuse baseline. The README includes throughput, p99 and peak memory for all four proxies side by side. To repeat either comparison with a clean baseline, use its record.
 
 ```sh
 ./bench/run --host docker@lab --compare bench/records/redirect-64-clean
 ./bench/run --host docker@lab --compare bench/records/redirect-512-clean
 ```
 
+Also test persistent HTTPS and mixed API requests while the cleartext listener is idle.
+
+```sh
+./bench/run --host docker@lab --compare bench/records/tls-api-original-clean
+```
+
 Other operating systems use the full pooled server for every redirect. The standard Go image and default NGINX image keep their existing HTTP listeners.
+
+The [origin-read scheduling experiment](experiments/README.md) preserved protocol handling and dial deadlines but reduced mixed API throughput and increased HTTPS tail latency. Its four-proxy comparison and source patch remain available for reproduction.
 
 ### Redirect buffers
 
@@ -250,6 +262,8 @@ Use `./bench/verify` to catch missing inputs or stale reports before committing.
 ### Review a run with errors
 
 The [four-proxy report](observations/four-proxy/report.md) includes all trials, including failed UDP verification. The runner preserves measured rates in the detailed table but marks failed cells in the summary. You can replay the report with Python alone. Expect exit code 1 because the run contains errors.
+
+The [latest complete workload sweep](observations/runtime-sweep/report.md) verified all GoForj operations across both trials. Traefik's UDP control had 541 errors, so the complete run remains an observation rather than a passing baseline. The README keeps all four proxies visible, including that failure.
 
 ```sh
 ./bench/run --report bench/observations/four-proxy

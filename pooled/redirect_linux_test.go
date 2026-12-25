@@ -20,6 +20,12 @@ import (
 // redirectFixture exercises the public listener and its shutdown with real sockets.
 func redirectFixture(t *testing.T, configure func(*fasthttp.Server), direct func(*fasthttp.RequestHeader, *fasthttp.Response) bool) (string, func()) {
 	t.Helper()
+	return redirectFixtureAt(t, 0, configure, direct)
+}
+
+// redirectFixtureAt exercises both listener paths at a chosen sharing threshold.
+func redirectFixtureAt(t *testing.T, shareAbove int32, configure func(*fasthttp.Server), direct func(*fasthttp.RequestHeader, *fasthttp.Response) bool) (string, func()) {
+	t.Helper()
 	s := Server(func(ctx *fasthttp.RequestCtx) {
 		if direct(&ctx.Request.Header, &ctx.Response) {
 			return
@@ -41,7 +47,7 @@ func redirectFixture(t *testing.T, configure func(*fasthttp.Server), direct func
 		t.Fatal(err)
 	}
 	done := make(chan error, 1)
-	go func() { done <- ServeRedirects(s, l, direct) }()
+	go func() { done <- serveRedirects(s, l, direct, shareAbove) }()
 	stopped := false
 	stop := func() {
 		if stopped {
@@ -409,24 +415,37 @@ func TestRedirectListenerPolicies(t *testing.T) {
 
 // TestRedirectListenerDescriptors releases pollers and client sockets on each shutdown.
 func TestRedirectListenerDescriptors(t *testing.T) {
-	cycle := func() {
-		addr, stop := redirectFixture(t, nil, func(_ *fasthttp.RequestHeader, resp *fasthttp.Response) bool {
+	cycle := func(connect bool) {
+		var server *fasthttp.Server
+		addr, stop := redirectFixture(t, func(s *fasthttp.Server) { server = s }, func(_ *fasthttp.RequestHeader, resp *fasthttp.Response) bool {
 			resp.SetStatusCode(308)
 			return true
 		})
+		if !connect {
+			deadline := time.Now().Add(time.Second)
+			for server.GetOpenConnectionsCount() < 0 && time.Now().Before(deadline) {
+				time.Sleep(time.Millisecond)
+			}
+			if server.GetOpenConnectionsCount() < 0 {
+				t.Fatal("listener did not start")
+			}
+			stop()
+			return
+		}
 		c := redirectDial(t, addr)
 		io.WriteString(c, "GET / HTTP/1.1\r\nHost: fast.test\r\n\r\n")
 		redirectRead(t, bufio.NewReader(c), 308, "")
 		stop()
 		c.Close()
 	}
-	cycle()
+	cycle(true)
 	before, err := os.ReadDir("/proc/self/fd")
 	if err != nil {
 		t.Skipf("descriptor inventory unavailable: %v", err)
 	}
 	for range 8 {
-		cycle()
+		cycle(true)
+		cycle(false)
 	}
 	after, err := os.ReadDir("/proc/self/fd")
 	if err != nil {
@@ -435,4 +454,38 @@ func TestRedirectListenerDescriptors(t *testing.T) {
 	if len(after) != len(before) {
 		t.Fatalf("descriptor count changed from %d to %d", len(before), len(after))
 	}
+}
+
+// TestRedirectListenerMixedAdmission shares the global cap between raw sockets and poller sockets.
+func TestRedirectListenerMixedAdmission(t *testing.T) {
+	var closed atomic.Int32
+	addr, _ := redirectFixtureAt(t, 2, func(s *fasthttp.Server) {
+		s.Concurrency = 3
+		s.IdleTimeout = time.Second
+		s.ConnState = func(_ net.Conn, state fasthttp.ConnState) {
+			if state == fasthttp.StateClosed {
+				closed.Add(1)
+			}
+		}
+	}, func(_ *fasthttp.RequestHeader, resp *fasthttp.Response) bool { resp.SetStatusCode(308); return true })
+	clients := make([]net.Conn, 0, 3)
+	for range 3 {
+		c := redirectDial(t, addr)
+		io.WriteString(c, "GET / HTTP/1.1\r\nHost: fast.test\r\n\r\n")
+		redirectRead(t, bufio.NewReader(c), 308, "")
+		clients = append(clients, c)
+	}
+	c := redirectDial(t, addr)
+	redirectRead(t, bufio.NewReader(c), 503, "The connection cannot be served because Server.Concurrency limit exceeded")
+	clients[0].Close()
+	deadline := time.Now().Add(time.Second)
+	for closed.Load() == 0 && time.Now().Before(deadline) {
+		time.Sleep(time.Millisecond)
+	}
+	if closed.Load() == 0 {
+		t.Fatal("raw connection did not release admission")
+	}
+	replacement := redirectDial(t, addr)
+	io.WriteString(replacement, "GET / HTTP/1.1\r\nHost: fast.test\r\n\r\n")
+	redirectRead(t, bufio.NewReader(replacement), 308, "")
 }

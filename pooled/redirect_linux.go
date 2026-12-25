@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"net"
+	"os"
 	"runtime"
 	"sync"
 	"sync/atomic"
@@ -18,8 +19,14 @@ import (
 // ServeRedirects shares a parser and buffers per worker for simple persistent GETs.
 // The callback must not block or retain the headers or response. Returning false
 // hands the entire connection to s. Server connection hooks and counters describe
-// delegated sockets. Policies that require the complete server disable sharing.
+// delegated sockets. Use a dedicated server. Policies that require the complete
+// server disable sharing.
 func ServeRedirects(s *fasthttp.Server, l net.Listener, redirect func(*fasthttp.RequestHeader, *fasthttp.Response) bool) error {
+	return serveRedirects(s, l, redirect, int32(2*runtime.GOMAXPROCS(0)))
+}
+
+// serveRedirects retains the normal listener path before sharing buffers pays for its scheduling cost.
+func serveRedirects(s *fasthttp.Server, l net.Listener, redirect func(*fasthttp.RequestHeader, *fasthttp.Response) bool, shareAbove int32) error {
 	if s.Concurrency <= 0 || s.ReadTimeout <= 0 || s.IdleTimeout <= 0 ||
 		s.HeaderReceived != nil || s.MaxConnsPerIP > 0 || s.MaxRequestsPerConn > 0 ||
 		s.DisableKeepalive || s.TCPKeepalive || s.CloseOnShutdown ||
@@ -28,27 +35,28 @@ func ServeRedirects(s *fasthttp.Server, l net.Listener, redirect func(*fasthttp.
 		return s.Serve(l)
 	}
 	front := &redirectListener{
-		Listener: l,
-		ready:    make(chan net.Conn, s.Concurrency),
-		timeout:  s.ReadTimeout,
-		idle:     s.IdleTimeout,
-		write:    s.WriteTimeout,
-		readSize: s.ReadBufferSize,
-		redirect: redirect,
+		Listener:   l,
+		ready:      make(chan net.Conn, s.Concurrency),
+		timeout:    s.ReadTimeout,
+		idle:       s.IdleTimeout,
+		write:      s.WriteTimeout,
+		readSize:   s.ReadBufferSize,
+		redirect:   redirect,
+		shareAbove: shareAbove,
+		state:      s.ConnState,
 	}
 	var workers []*redirectWorker
 	for range min(runtime.GOMAXPROCS(0), 8) {
-		ep, err := syscall.EpollCreate1(syscall.EPOLL_CLOEXEC)
+		w, err := newRedirectWorker(front)
 		if err != nil {
 			break
 		}
-		w := &redirectWorker{front: front, ep: ep, clients: make(map[int32]*redirectClient)}
 		workers = append(workers, w)
-		front.wg.Go(w.run)
 	}
 	if len(workers) == 0 {
 		return s.Serve(l)
 	}
+	s.ConnState = front.connState
 	go front.dispatch(workers)
 	return s.Serve(front)
 }
@@ -65,6 +73,21 @@ type redirectListener struct {
 	closing       atomic.Bool
 	wg            sync.WaitGroup
 	err           error
+	shareAbove    int32
+	plain         sync.Map
+	state         func(net.Conn, fasthttp.ConnState)
+}
+
+// connState releases raw fallback sockets while preserving the server's existing hook.
+func (l *redirectListener) connState(c net.Conn, state fasthttp.ConnState) {
+	if state == fasthttp.StateClosed || state == fasthttp.StateHijacked {
+		if _, ok := l.plain.LoadAndDelete(c); ok {
+			l.active.Add(-1)
+		}
+	}
+	if l.state != nil {
+		l.state(c, state)
+	}
 }
 
 // Accept delivers each connection at most once, including any already-read prefix.
@@ -104,6 +127,11 @@ func (l *redirectListener) dispatch(workers []*redirectWorker) {
 			continue
 		}
 		l.active.Add(1)
+		if l.active.Load() <= l.shareAbove {
+			l.plain.Store(c, struct{}{})
+			l.ready <- c
+			continue
+		}
 		client := &redirectClient{Conn: c, active: &l.active, expires: time.Now().Add(l.timeout)}
 		if !workers[next].add(client) {
 			l.ready <- client
@@ -111,6 +139,14 @@ func (l *redirectListener) dispatch(workers []*redirectWorker) {
 		next = (next + 1) % len(workers)
 	}
 	l.closing.Store(true)
+	for _, w := range workers {
+		w.mu.Lock()
+		if !w.started {
+			w.file.Close()
+			w.ep = -1
+		}
+		w.mu.Unlock()
+	}
 	l.wg.Wait()
 	close(l.ready)
 }
@@ -150,6 +186,9 @@ func (c *redirectClient) Read(p []byte) (int, error) {
 type redirectWorker struct {
 	front    *redirectListener
 	ep       int
+	started  bool
+	file     *os.File
+	poller   syscall.RawConn
 	mu       sync.Mutex
 	next     int32
 	clients  map[int32]*redirectClient
@@ -164,6 +203,29 @@ type redirectWorker struct {
 	current  *redirectClient
 	action   redirectAction
 	pending  []byte
+}
+
+// newRedirectWorker lets Go park readiness waits without retaining a processor in a blocking syscall.
+func newRedirectWorker(front *redirectListener) (*redirectWorker, error) {
+	ep, err := syscall.EpollCreate1(syscall.EPOLL_CLOEXEC)
+	if err != nil {
+		return nil, err
+	}
+	if err = syscall.SetNonblock(ep, true); err != nil {
+		syscall.Close(ep)
+		return nil, err
+	}
+	file := os.NewFile(uintptr(ep), "ingress-redirect-poller")
+	if err = file.SetReadDeadline(time.Now().Add(100 * time.Millisecond)); err != nil {
+		file.Close()
+		return nil, err
+	}
+	poller, err := file.SyscallConn()
+	if err != nil {
+		file.Close()
+		return nil, err
+	}
+	return &redirectWorker{front: front, ep: ep, file: file, poller: poller, clients: make(map[int32]*redirectClient)}, nil
 }
 
 type redirectAction uint8
@@ -203,6 +265,10 @@ func (w *redirectWorker) add(c *redirectClient) bool {
 	}
 	w.clients[w.next] = c
 	w.next++
+	if !w.started {
+		w.started = true
+		w.front.wg.Go(w.run)
+	}
 	return true
 }
 
@@ -219,14 +285,26 @@ func (w *redirectWorker) run() {
 	w.writer = bufio.NewWriter(&w.output)
 	w.response.KeepBodyBuffer = true
 	var events [128]syscall.EpollEvent
-	var sweep time.Time
+	var n int
+	var waitErr error
+	collect := func(fd uintptr) bool {
+		for {
+			n, waitErr = syscall.EpollWait(int(fd), events[:], 0)
+			if waitErr != syscall.EINTR {
+				return n > 0 || waitErr != nil
+			}
+		}
+	}
+	sweep := time.Now().Add(100 * time.Millisecond)
+	w.file.SetReadDeadline(sweep)
 	for !w.front.closing.Load() {
-		n, err := syscall.EpollWait(w.ep, events[:], 100)
-		if err == syscall.EINTR {
-			continue
+		n, waitErr = 0, nil
+		var err error
+		if !collect(uintptr(w.ep)) {
+			err = w.poller.Read(collect)
 		}
 		w.mu.Lock()
-		if err != nil {
+		if waitErr != nil || (err != nil && !errors.Is(err, os.ErrDeadlineExceeded)) {
 			w.mu.Unlock()
 			break
 		}
@@ -268,12 +346,14 @@ func (w *redirectWorker) run() {
 				}
 			}
 			sweep = now.Add(100 * time.Millisecond)
+			w.file.SetReadDeadline(sweep)
 		}
 		w.mu.Unlock()
+		runtime.Gosched()
 	}
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	syscall.Close(w.ep)
+	w.file.Close()
 	w.ep = -1
 	for key, c := range w.clients {
 		delete(w.clients, key)

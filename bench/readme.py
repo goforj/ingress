@@ -123,7 +123,7 @@ def snapshot():
         "",
         "### HTTP redirects with the pooled listener",
         "",
-        "On Linux, GoForj shares a fasthttp parser and response buffers per worker for complete GET redirects to registered hosts. Split requests, pipelining, bodies and certificate challenges use the full HTTP server. Both paths check current routes and retain the configured header limit.",
+        "On Linux, GoForj uses the full fasthttp server for up to two open connections per Go processor. Additional connections share a parser and response buffers per worker for complete GET redirects to registered hosts. Split requests, pipelining, bodies and certificate challenges use the full server. Both paths check current routes and retain the configured header limit.",
         "",
         "Each cell shows **redirects/s, p99 latency (ms) and peak memory (MiB)**. The client checked the status and HTTPS destination for `GET /`. Each proxy had two CPUs. The 64-client and 512-client runs used clean baselines and four eight-second trials. The four-client check used two four-second trials. All runs alternated proxy order.",
         "",
@@ -132,7 +132,7 @@ def snapshot():
     ]
     for clients in (4, 64, 512):
         baseline = "recycle" if clients == 4 else "clean"
-        for variant, label in ((baseline, "Before"), ("shared", "Shared workers")):
+        for variant, label in ((baseline, "Before"), ("crossover", "Shared workers")):
             record = f"redirect-{clients}-{variant}"
             _, _, samples = report.load(ROOT / "records" / record)
             groups = report.group(samples)
@@ -149,7 +149,29 @@ def snapshot():
             lines.append(row(f"[{clients}, {label}](bench/records/{record}/{document})", cells))
     lines += [
         "",
-        "[Reproduce the worker comparison](bench/README.md#shared-redirect-workers) · [Earlier writer reuse](bench/records/redirect-512-recycle/comparison.md) · [Scheduling comparison](bench/README.md#redirect-scheduling) · [Profile memory under load](bench/README.md#profile-memory-under-load)",
+        "[Reproduce the worker comparison](bench/README.md#shared-redirect-workers) · [TLS/API idle-wait check](bench/records/tls-api-runtime-poller/comparison.md) · [Earlier writer reuse](bench/records/redirect-512-recycle/comparison.md) · [Profile memory under load](bench/README.md#profile-memory-under-load)",
+        "",
+        "### Complete workload sweep",
+        "",
+        "The [complete two-trial sweep](bench/observations/runtime-sweep/report.md) verified every GoForj operation, including transfers, event streams, fresh TLS connections, raw relays and 10,000 idle connections. Timed cases ran for five seconds per trial. Each cell shows verified operations per second, except the idle row, which shows verified connections.",
+        "",
+        "Traefik's UDP control had 541 verification errors. FAIL retains that failure in the table. Stock Caddy has no raw TCP or UDP listener.",
+        "",
+        row("Workload", NAMES.values()),
+        divider,
+    ]
+    _, _, full_samples = report.load(ROOT / "observations/runtime-sweep")
+    full = report.group(full_samples)
+    for mode, label in [*labels.items(), ("hold", "10,000 idle connections")]:
+        cells = []
+        for key in NAMES:
+            items = full.get((mode, key))
+            value = report.cell(items, "rate")
+            if value == "FAIL":
+                value = f"FAIL ({report.cell(items, 'errors')} errors)"
+            cells.append(value)
+        lines.append(row(label, cells))
+    lines += [
         "",
         "### Mixed API and HTTPS with a larger upstream buffer",
         "",
