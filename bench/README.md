@@ -92,6 +92,12 @@ Run `./bench/run --host docker@lab` for all default cases against the standalone
 | `udp` | 256 | 64-byte echoes with a client ID, sequence number and 250 ms deadline |
 | `hold` | 10,000 | A request on every TCP connection before and after an idle interval |
 
+To keep 2,000 TLS connections active, opt into `tls2k`. It sends the same 1 KiB GET as `tls`. Each client waits for its reply and immediately sends another request. This workload runs close to the pooled listener's 2,048-connection limit.
+
+```sh
+./bench/run --host docker@lab --pooled --cases tls2k --seconds 15 --repeat 2
+```
+
 For a separate capacity check, use a host with space for at least 110,000 more connection tracking entries. This test creates 50,000 connections on each side of the proxy.
 
 ```sh
@@ -116,6 +122,12 @@ go tool pprof -top "$run_dir/tcp-1.cpu.pprof"
 
 CPU profiles stay in the results directory when you save a named record. For a throughput comparison, repeat the same image choice without `--profile`. Use `--native` explicitly for the standard image.
 
+The [pooled redirect profile](records/redirect-counters/report.md) recorded about two reads and one write per verified request. The CPU samples attributed about 76% of time to Linux system calls, including kernel work, and under 2% to the redirect handler. Reproduce the profile with the same client count and duration.
+
+```sh
+./bench/run --host docker@lab --profile --pooled --cases http --seconds 6 --repeat 1
+```
+
 ### Check buffer reuse
 
 Linux starts with one 4 KiB scratch buffer per epoll worker. A full read, a blocked write or a half-close moves the connection to the portable relay. It sends any unwritten bytes before reading more in that direction. The other direction can continue independently.
@@ -132,6 +144,12 @@ go -C pooled test -run '^$' -bench '^BenchmarkPeerHeaders$' -benchmem .
 ```
 
 Look for zero allocations per operation after warmup. The benchmarks isolate a pipe read, an HTTP copy buffer cycle, and client address formatting. The proxy counters also include connection management and pool misses.
+
+Measure buffered forwarding with 1 KiB and 64 KiB replies. The in-memory upstream isolates copying and header processing. Go's buffer pools may need several iterations to adapt to the larger reply.
+
+```sh
+go -C pooled test -run '^$' -bench '^BenchmarkBufferedForward$' -benchmem -count=3 .
+```
 
 Measure the pooled HTTP/1.1 redirect handler without client or network overhead. The benchmark checks the HTTPS destination for the root, a short path, a longer path and a query string. The four-proxy `http` workload measures the complete request for `GET /`.
 

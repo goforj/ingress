@@ -3,10 +3,14 @@ package pooled
 import (
 	"bufio"
 	"bytes"
+	"errors"
 	"io"
 	"net"
 	"net/http"
+	"net/http/httptest"
+	"strconv"
 	"testing"
+	"time"
 
 	"github.com/valyala/fasthttp"
 )
@@ -27,42 +31,118 @@ func TestStreamThreshold(t *testing.T) {
 	}
 }
 
-// TestStreamCopy verifies that large chunks survive framing and failed writes stop upstream reads.
-func TestStreamCopy(t *testing.T) {
-	for _, size := range []int{-1, len(payload)} {
-		resp := fasthttp.AcquireResponse()
-		resp.SetBodyStream(bytes.NewReader(payload), size)
-		var out fasthttp.Response
-		stream := &responseStream{resp.BodyStream(), resp, nil}
-		if !stream.SupportsBodyWriteTo() {
-			t.Fatal("stream must opt into chunked WriteTo")
-		}
-		out.SetBodyStream(stream, size)
-		var wire bytes.Buffer
-		w := bufio.NewWriter(&wire)
-		if err := out.Write(w); err != nil {
-			t.Fatal(err)
-		}
-		if err := w.Flush(); err != nil {
-			t.Fatal(err)
-		}
-		res, err := http.ReadResponse(bufio.NewReader(&wire), nil)
-		if err != nil {
-			t.Fatal(err)
-		}
-		data, err := io.ReadAll(res.Body)
-		res.Body.Close()
-		if err != nil || !bytes.Equal(data, payload) {
-			t.Fatalf("size %d received %d bytes, error %v", size, len(data), err)
+// readForwardedReply verifies the actual HTTP framing seen by a downstream client.
+func readForwardedReply(t *testing.T, response *fasthttp.Response, method string) (*http.Response, []byte) {
+	t.Helper()
+	var wire bytes.Buffer
+	w := bufio.NewWriter(&wire)
+	if err := response.Write(w); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	res, err := http.ReadResponse(bufio.NewReader(&wire), &http.Request{Method: method})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer res.Body.Close()
+	data, err := io.ReadAll(res.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return res, data
+}
+
+// TestForwardStream checks both framing modes and route cleanup after failed writes.
+func TestForwardStream(t *testing.T) {
+	for _, chunked := range []bool{false, true} {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if chunked {
+				w.(http.Flusher).Flush()
+			} else {
+				w.Header().Set("Content-Length", strconv.Itoa(len(payload)))
+			}
+			w.Write(payload)
+		}))
+		t.Cleanup(server.Close)
+		client := NewClient(server.Listener.Addr().String())
+		t.Cleanup(client.CloseIdleConnections)
+		for _, fail := range []bool{true, false} {
+			var ctx fasthttp.RequestCtx
+			ctx.Init(new(fasthttp.Request), nil, nil)
+			ctx.Request.SetRequestURI("/")
+			ctx.Request.Header.SetHost("example.com")
+			releases := 0
+			if !Forward(&ctx, client, "example.com", func() { releases++ }) || releases != 0 {
+				t.Fatalf("stream released early, status %d", ctx.Response.StatusCode())
+			}
+			if fail {
+				reader, writer := io.Pipe()
+				reader.Close()
+				if err := ctx.Response.Write(bufio.NewWriter(writer)); !errors.Is(err, io.ErrClosedPipe) {
+					t.Fatalf("failed write: %v", err)
+				}
+				writer.Close()
+			} else {
+				res, data := readForwardedReply(t, &ctx.Response, "GET")
+				if (len(res.TransferEncoding) > 0) != chunked || !bytes.Equal(data, payload) {
+					t.Fatalf("chunked=%t: received %d bytes, transfer encoding %v", chunked, len(data), res.TransferEncoding)
+				}
+			}
+			ctx.Response.Reset()
+			ctx.Response.Reset()
+			if releases != 1 {
+				t.Fatalf("chunked=%t failed=%t: released %d times", chunked, fail, releases)
+			}
 		}
 	}
+}
+
+// TestStreamCopyFailure stops reading the upstream body when a downstream write fails.
+func TestStreamCopyFailure(t *testing.T) {
 	src := bytes.NewReader(payload)
 	stream := &responseStream{Reader: io.LimitReader(src, int64(len(payload)))}
+	if !stream.SupportsBodyWriteTo() {
+		t.Fatal("chunked downloads must use the pooled writer")
+	}
 	r, w := io.Pipe()
 	r.Close()
 	defer w.Close()
 	if n, err := stream.WriteTo(w); err != io.ErrClosedPipe || n != 0 || src.Len() == 0 {
 		t.Fatalf("unexpected failed copy: %d bytes, %v, %d unread", n, err, src.Len())
+	}
+}
+
+// TestForwardResponseReuse checks metadata and body ownership when a connection serves multiple requests.
+func TestForwardResponseReuse(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("X-Reply", "current")
+		w.Header().Set("Content-Length", "5")
+		io.WriteString(w, "hello")
+	}))
+	defer server.Close()
+	client := NewClient(server.Listener.Addr().String())
+	defer client.CloseIdleConnections()
+	var ctx fasthttp.RequestCtx
+	ctx.Init(new(fasthttp.Request), nil, nil)
+	for _, method := range []string{"GET", "HEAD", "GET"} {
+		ctx.Request.Reset()
+		ctx.Request.Header.SetMethod(method)
+		ctx.Request.Header.SetHost("example.com")
+		ctx.Request.SetRequestURI("/")
+		if Forward(&ctx, client, "example.com", func() { t.Error("buffered reply took ownership of release") }) {
+			t.Fatal("unexpected stream")
+		}
+		res, body := readForwardedReply(t, &ctx.Response, method)
+		want := "hello"
+		if method == "HEAD" {
+			want = ""
+		}
+		if string(body) != want || res.ContentLength != 5 || res.Header.Get("X-Reply") != "current" {
+			t.Fatalf("%s: %v %s", method, res.Header, body)
+		}
+		ctx.Response.Reset()
 	}
 }
 
@@ -236,5 +316,135 @@ func TestWireConnectionHeaders(t *testing.T) {
 	stripConnectionHeaders(&h)
 	if values := h.PeekAll("Cookie"); len(values) != 2 || string(values[0]) != "a=b" || string(values[1]) != "c=d" {
 		t.Fatalf("changed cookies %q", values)
+	}
+}
+
+// TestForwardShortBody discards partial upstream headers and bytes before sending a gateway error.
+func TestForwardShortBody(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Length", "10")
+		w.Header().Set("X-Partial", "discard")
+		io.WriteString(w, "oops")
+	}))
+	defer server.Close()
+	client := NewClient(server.Listener.Addr().String())
+	defer client.CloseIdleConnections()
+	var ctx fasthttp.RequestCtx
+	ctx.Init(new(fasthttp.Request), nil, nil)
+	ctx.Request.Header.SetHost("example.com")
+	ctx.Request.SetRequestURI("/")
+	if Forward(&ctx, client, "example.com", nil) {
+		t.Fatal("short body started a stream")
+	}
+	if ctx.Response.StatusCode() != 502 || len(ctx.Response.Header.Peek("X-Partial")) != 0 || string(ctx.Response.Body()) != "backend unavailable" {
+		t.Fatalf("unexpected gateway response %s", ctx.Response.String())
+	}
+}
+
+type bufferedReply struct {
+	data  []byte
+	first *byte
+}
+
+// RoundTrip supplies a buffered origin reply without including socket latency in the measurement.
+func (reply *bufferedReply) RoundTrip(_ *fasthttp.HostClient, _ *fasthttp.Request, resp *fasthttp.Response) (bool, error) {
+	resp.Header.SetContentType("application/octet-stream")
+	resp.SetBody(reply.data)
+	reply.first = &resp.Body()[0]
+	return false, nil
+}
+
+// TestForwardBufferOwnership verifies that the downstream response owns the original backing array.
+func TestForwardBufferOwnership(t *testing.T) {
+	client := NewClient("example.com")
+	reply := &bufferedReply{data: payload[:65536]}
+	client.Transport = reply
+	var ctx fasthttp.RequestCtx
+	ctx.Init(new(fasthttp.Request), nil, nil)
+	ctx.Request.Header.SetHost("example.com")
+	ctx.Request.SetRequestURI("/")
+	if Forward(&ctx, client, "example.com", nil) {
+		t.Fatal("unexpected stream")
+	}
+	defer ctx.Response.Reset()
+	body := ctx.Response.Body()
+	if !bytes.Equal(body, reply.data) || &body[0] != reply.first {
+		t.Fatal("expected the original buffered body")
+	}
+}
+
+// BenchmarkBufferedForward measures how forwarding cost scales up to the streaming threshold.
+func BenchmarkBufferedForward(b *testing.B) {
+	for _, size := range []int{1024, 65536} {
+		b.Run(strconv.Itoa(size), func(b *testing.B) {
+			client := NewClient("example.com")
+			client.Transport = &bufferedReply{data: payload[:size]}
+			var ctx fasthttp.RequestCtx
+			ctx.Init(new(fasthttp.Request), nil, nil)
+			b.ReportAllocs()
+			b.SetBytes(int64(size))
+			for b.Loop() {
+				ctx.Response.Reset()
+				ctx.Request.Reset()
+				ctx.Request.Header.SetHost("example.com")
+				ctx.Request.SetRequestURI("/")
+				if Forward(&ctx, client, "example.com", nil) {
+					b.Fatal("unexpected stream")
+				}
+			}
+			if !bytes.Equal(ctx.Response.Body(), payload[:size]) {
+				b.Fatal("response content changed")
+			}
+		})
+	}
+}
+
+// TestUpstreamBurst checks that a short burst waits for reuse without opening more origin sockets.
+func TestUpstreamBurst(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { io.WriteString(w, "ok") }))
+	defer server.Close()
+	client := NewClient(server.Listener.Addr().String())
+	client.MaxConns = 1
+	defer client.CloseIdleConnections()
+	held, err := client.AcquireConn(0, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var req fasthttp.Request
+	var resp fasthttp.Response
+	req.SetRequestURI(server.URL)
+	done := make(chan error, 1)
+	go func() { done <- client.Do(&req, &resp) }()
+	select {
+	case err := <-done:
+		client.ReleaseConn(held)
+		t.Fatalf("request did not wait for the busy connection: %v", err)
+	case <-time.After(10 * time.Millisecond):
+		client.ReleaseConn(held)
+	}
+	if err := <-done; err != nil || string(resp.Body()) != "ok" {
+		t.Fatalf("waiting request: %v, %q", err, resp.Body())
+	}
+	if client.ConnsCount() != 1 {
+		t.Fatal("exceeded the upstream limit")
+	}
+}
+
+// TestUpstreamSaturation verifies that a stalled origin cannot hold queued requests indefinitely.
+func TestUpstreamSaturation(t *testing.T) {
+	server := httptest.NewServer(http.NotFoundHandler())
+	defer server.Close()
+	client := NewClient(server.Listener.Addr().String())
+	client.MaxConns = 1
+	held, err := client.AcquireConn(0, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.CloseConn(held)
+	if client.MaxConnWaitTimeout <= 0 || client.MaxConnWaitTimeout > time.Second {
+		t.Fatalf("invalid wait %s", client.MaxConnWaitTimeout)
+	}
+	if _, err := client.AcquireConn(0, false); !errors.Is(err, fasthttp.ErrNoFreeConns) {
+		t.Fatalf("saturated pool: %v", err)
 	}
 }

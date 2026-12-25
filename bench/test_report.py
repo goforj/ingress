@@ -1,6 +1,7 @@
 """Exercise replay and comparison with no Docker dependency."""
 
 import json
+import runpy
 import shutil
 import subprocess
 import tempfile
@@ -370,6 +371,12 @@ class Reports(unittest.TestCase):
         )
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("matching trials", result.stderr)
+
+    def test_tls_capacity_case_is_opt_in(self):
+        runner = runpy.run_path(str(Path(__file__).with_name("run")))
+        self.assertEqual(runner["CASES"]["tls2k"], 2000)
+        self.assertNotIn("tls2k", runner["DEFAULTS"])
+        self.assertEqual(proxies.engines("tls2k"), tuple(proxies.NAMES))
 
     def test_cli_rejects_conflicting_settings(self):
         runner = Path(__file__).with_name("run").resolve()

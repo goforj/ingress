@@ -63,8 +63,10 @@ func NewClient(addr string) *fasthttp.HostClient {
 	return &fasthttp.HostClient{
 		Addr: addr,
 		// Leave room for forwarding headers alongside a 4 KiB body in one upstream write.
-		WriteBufferSize:           8 << 10,
-		MaxConns:                  1024,
+		WriteBufferSize: 8 << 10,
+		MaxConns:        1024,
+		// A burst can fill the origin pool before the listener reaches its own limit.
+		MaxConnWaitTimeout:        250 * time.Millisecond,
 		MaxIdleConnDuration:       time.Minute,
 		MaxIdemponentCallAttempts: 1,
 		NoDefaultUserAgentHeader:  true,
@@ -88,7 +90,7 @@ func setPeerHeaders(ctx *fasthttp.RequestCtx) {
 }
 
 // Forward returns true when the stream now owns release. Buffered replies can
-// release the route as soon as the response is copied out of the pool.
+// release the route once the proxy has read the entire upstream response.
 func Forward(ctx *fasthttp.RequestCtx, upstream *fasthttp.HostClient, host string, release func()) bool {
 	switch string(ctx.Method()) {
 	case "GET", "POST", "PUT", "HEAD", "PATCH", "DELETE", "OPTIONS":
@@ -125,7 +127,12 @@ func Forward(ctx *fasthttp.RequestCtx, upstream *fasthttp.HostClient, host strin
 	}
 	stripConnectionHeaders(&resp.Header)
 	if !resp.IsBodyStream() {
+		// Exchange backing arrays before returning the upstream response to its pool.
+		// CopyTo still preserves HEAD framing and response metadata with an empty body.
+		body := resp.SwapBody(nil)
 		resp.CopyTo(&ctx.Response)
+		spare := ctx.Response.SwapBody(body)
+		resp.SwapBody(spare)
 		fasthttp.ReleaseResponse(resp)
 		return false
 	}

@@ -47,11 +47,11 @@ def snapshot():
         "udp": "UDP echoes",
     }
     divider = "|---|---:|---:|---:|---:|"
-    latest_plan, _, latest = report.load(ROOT / "records/https-memory-reuse")
+    latest_plan, _, latest = report.load(ROOT / "records/response-swap")
     lines = [
         "### Mixed API and persistent HTTPS",
         "",
-        "The pooled image returns HTTP/1.1 writers and body buffers to the pool between TLS requests. See the [before and after comparison](bench/records/https-memory-reuse/comparison.md).",
+        "GoForj hands the buffered response body to the client writer without copying it. Large downloads and event streams use a separate streaming path. The [before and after comparison](bench/records/response-swap/comparison.md) includes all four workloads.",
         "",
         f"Each proxy served {latest_plan['cases']['api']} mixed API clients and {latest_plan['cases']['tls']} HTTPS clients in separate workloads. The two {latest_plan['seconds']}-second trials ran in opposite proxy orders. Rates and p99 latencies are medians. Memory is the highest sample across both trials.",
         "",
@@ -61,6 +61,25 @@ def snapshot():
     current = report.group(latest)
     for mode, name in (("api", "Mixed API"), ("tls", "HTTPS, 1 KiB")):
         lines.extend(metrics(current, mode, name, "requests/s"))
+    capacity, _, samples_2k = report.load(ROOT / "records/tls2k-wait")
+    _, _, busy = report.load(ROOT / "observations/tls2k-busy")
+    lines += [
+        "",
+        "### 2,000 active HTTPS clients",
+        "",
+        f"Each client requested another 1 KiB response as soon as the previous request finished. The [two {capacity['seconds']}-second trials](bench/records/tls2k-wait/report.md) used persistent TLS 1.3 connections.",
+        "",
+        "GoForj rejected requests in the [first run](bench/observations/tls2k-busy/report.md) when all 1,024 upstream connections were busy. The pooled proxy now waits up to 250 ms for a free connection. Errors are totals across both trials. The table excludes rates from the failed run because clients stopped after their first error.",
+        "",
+        row("Metric", NAMES.values()),
+        divider,
+    ]
+    for label, trial in (("Errors before", busy), ("Errors after", samples_2k)):
+        grouped = report.group(trial)
+        lines.append(
+            row(label, [report.cell(grouped["tls2k", key], "errors") for key in NAMES])
+        )
+    lines.extend(metrics(report.group(samples_2k), "tls2k", "After", "requests/s"))
     lines += [
         "",
         "### Original comparison in operations per second",

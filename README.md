@@ -116,7 +116,7 @@ Both Go images start ACME issuance on the first TLS handshake for a registered n
 
 ### Pooled HTTP/1.1
 
-The pooled image reuses buffers and upstream connections. It accepts GET, HEAD, POST, PUT, PATCH, DELETE, and OPTIONS on the pooled path. Other HTTP/1.1 methods receive 405. The TLS server allows 2,048 concurrent connections. Each route's pool allows 1,024 upstream connections. HTTP/2 and protocol upgrades use Go's standard reverse proxy.
+The pooled image reuses buffers and upstream connections. It accepts GET, HEAD, POST, PUT, PATCH, DELETE, and OPTIONS on the pooled path. Other HTTP/1.1 methods receive 405. The TLS server allows 2,048 concurrent connections. Each route's pool allows 1,024 upstream connections. When all are busy, a request waits up to 250 ms for a connection before returning HTTP 502. HTTP/2 and protocol upgrades use Go's standard reverse proxy.
 
 ### Deploy with GoForj
 
@@ -177,18 +177,32 @@ The **experimental pooled GoForj Ingress image** ran against Traefik 3.8.3, Cadd
 
 ### Mixed API and persistent HTTPS
 
-The pooled image returns HTTP/1.1 writers and body buffers to the pool between TLS requests. See the [before and after comparison](bench/records/https-memory-reuse/comparison.md).
+GoForj hands the buffered response body to the client writer without copying it. Large downloads and event streams use a separate streaming path. The [before and after comparison](bench/records/response-swap/comparison.md) includes all four workloads.
 
-Each proxy served 128 mixed API clients and 512 HTTPS clients in separate workloads. The two 6-second trials ran in opposite proxy orders. Rates and p99 latencies are medians. Memory is the highest sample across both trials.
+Each proxy served 128 mixed API clients and 512 HTTPS clients in separate workloads. The two 5-second trials ran in opposite proxy orders. Rates and p99 latencies are medians. Memory is the highest sample across both trials.
 
 | Metric | GoForj | Traefik | Caddy | NGINX |
 |---|---:|---:|---:|---:|
-| Mixed API, requests/s | 139,664 | 57,887 | 41,584 | 138,934 |
-| Mixed API, p99 (ms) | 2.00 | 7.62 | 8.15 | 1.59 |
-| Mixed API, peak memory (MiB) | 18.32 | 94.37 | 49.15 | 13.28 |
-| HTTPS, 1 KiB, requests/s | 114,752 | 50,528 | 38,353 | 114,365 |
-| HTTPS, 1 KiB, p99 (ms) | 6.18 | 21.96 | 22.70 | 5.60 |
-| HTTPS, 1 KiB, peak memory (MiB) | 32.99 | 290.06 | 130.47 | 30.80 |
+| Mixed API, requests/s | 140,007 | 58,373 | 42,169 | 135,065 |
+| Mixed API, p99 (ms) | 2.01 | 7.44 | 7.87 | 1.69 |
+| Mixed API, peak memory (MiB) | 17.15 | 108.16 | 47.26 | 13.27 |
+| HTTPS, 1 KiB, requests/s | 114,095 | 50,002 | 38,311 | 116,766 |
+| HTTPS, 1 KiB, p99 (ms) | 6.44 | 21.61 | 22.88 | 5.22 |
+| HTTPS, 1 KiB, peak memory (MiB) | 36.59 | 273.39 | 128.44 | 31.14 |
+
+### 2,000 active HTTPS clients
+
+Each client requested another 1 KiB response as soon as the previous request finished. The [two 15-second trials](bench/records/tls2k-wait/report.md) used persistent TLS 1.3 connections.
+
+GoForj rejected requests in the [first run](bench/observations/tls2k-busy/report.md) when all 1,024 upstream connections were busy. The pooled proxy now waits up to 250 ms for a free connection. Errors are totals across both trials. The table excludes rates from the failed run because clients stopped after their first error.
+
+| Metric | GoForj | Traefik | Caddy | NGINX |
+|---|---:|---:|---:|---:|
+| Errors before | 1,753 | 0 | 0 | 0 |
+| Errors after | 0 | 0 | 0 | 0 |
+| After, requests/s | 89,643 | 40,745 | 32,911 | 88,030 |
+| After, p99 (ms) | 26.62 | 79.83 | 80.43 | 25.29 |
+| After, peak memory (MiB) | 111.29 | 710.45 | 330.20 | 106.81 |
 
 ### Original comparison in operations per second
 
@@ -262,6 +276,8 @@ Replace `docker@lab` with your [Linux Docker host](bench/README.md#set-up-the-la
 
 | Question | Recorded evidence |
 |---|---|
+| How did recycling TLS writers affect memory? | [Buffer reuse comparison](bench/records/https-memory-reuse/comparison.md) |
+| Why keep a separate streaming path? | [Download throughput with the discarded direct forwarding experiment](bench/records/response-direct/comparison.md) |
 | What changed when GoForj skipped unnecessary header cleanup? | [Mixed API and persistent HTTPS](bench/records/headers-after/comparison.md) |
 | How does the pooled Go image compare with NGINX? | [HTTPS, API, transfers, events, and fresh TLS connections](bench/records/pooled-native-clean/report.md) |
 | How does the standard Go image handle raw connections? | [HTTP redirects, TCP, 10,000 idle connections, and UDP](bench/records/native-transport/report.md) |
