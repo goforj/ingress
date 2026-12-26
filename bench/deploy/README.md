@@ -21,7 +21,7 @@ python3 -B bench/deploy/lab.py --host docker@lab --variant native \
   --image ingress:lab-native --controls --output /tmp/native-results
 ```
 
-Use `--target pooled` and `--variant pooled` for the pooled Go build. For the default NGINX release, [load the verified archive](../../README.md#1-load-the-release) on the lab host and pass `--variant release --image ghcr.io/goforj/ingress:v0.1.0`. Use a distinct tag for each build. The command removes its generated projects, containers, networks and volumes on exit. The supplied ingress image and the results stay available.
+Use `--target pooled` and `--variant pooled` for the pooled Go build. For NGINX v0.1.0, [load the verified archive](../../README.md#1-build-the-go-preview) on the lab host and pass `--variant release --image ghcr.io/goforj/ingress:v0.1.0`. Use a distinct tag for each build. The command removes its generated projects, containers, networks and volumes on exit. The supplied ingress image and the results stay available.
 
 ## What the test measures
 

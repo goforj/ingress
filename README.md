@@ -19,9 +19,11 @@ The [pooled Go build](#pooled-http11) served **449,360 HTTP redirects per second
 
 | Image | Where to get it | Traffic |
 |---|---|---|
-| NGINX with the Go management CLI | [v0.1.0 release](https://github.com/goforj/ingress/releases/tag/v0.1.0) or the default Docker build | HTTP, HTTPS, WebSockets |
-| Native Go | Build the `native` target or use the [GoForj CLI preview](#deploy-with-goforj) | HTTP, HTTPS, WebSockets, TCP, UDP |
-| Native Go with pooled HTTP/1.1 | Build the `pooled` preview from this checkout | Same protocols as native Go, with [HTTP/1.1 limits](#pooled-http11) |
+| Native Go | Default Docker build in this checkout or [`forj deploy --domain`](#deploy-with-goforj) | HTTP, HTTPS, WebSockets, TCP, UDP |
+| Go with pooled HTTP/1.1 | `--target pooled` or `--ingress pooled` | Same protocols, with [HTTP/1.1 limits](#pooled-http11) |
+| NGINX with the Go management CLI | [v0.1.0 release](https://github.com/goforj/ingress/releases/tag/v0.1.0) or `--target nginx` | HTTP, HTTPS, WebSockets |
+
+**Already running v0.1.0?** Route changes can interrupt requests on reused connections, including POSTs. Plan a [host-wide migration](docs/migrate-nginx.md) before relying on live updates. The Go preview switches routes without restarting the listener.
 
 The charts use the pooled build. Choose `--ingress pooled` in the [GoForj CLI preview](#deploy-with-goforj) to try it. [Compare both Go images](bench/README.md#compare-the-two-go-images) or [test without a public domain](#test-from-source).
 
@@ -29,7 +31,16 @@ The charts use the pooled build. Choose `--ingress pooled` in the [GoForj CLI pr
 
 Use a Linux Docker host with ports 80 and 443 free. Point your domain at the host and allow inbound TCP on both ports. This example uses a running container named `shop-app` that listens on port 3000. Replace `shop.example.com` with a domain you control.
 
-### 1. Load the release
+### 1. Build the Go preview
+
+From the root of this checkout, run the default build on the Docker host.
+
+```sh
+docker build -t forj-ingress:go .
+```
+
+<details>
+<summary>Load the v0.1.0 NGINX release for compatibility testing</summary>
 
 Run these commands on the Docker host. Choose `amd64` for x86-64 or `arm64` for ARM64. The release archives require no registry login.
 
@@ -41,14 +52,18 @@ curl -fLO "$release/ingress-$arch.tar.gz" &&
   docker load -i "ingress-$arch.tar.gz"
 ```
 
+Use `ghcr.io/goforj/ingress:v0.1.0` in step 2 to run this version.
+
+</details>
+
 ### 2. Start the shared proxy
 
 Run this once per host. The volume holds route configuration, ACME account state, and private keys. Restrict access and back it up before replacing the container.
 
 ```sh
-docker run -d --name forj-ingress --restart unless-stopped \
+docker run -d --name forj-ingress --restart unless-stopped --stop-timeout 35 \
   -p 80:80 -p 443:443 -v forj-ingress-data:/data \
-  ghcr.io/goforj/ingress:v0.1.0
+  forj-ingress:go
 ```
 
 ### 3. Connect the app
@@ -63,14 +78,14 @@ docker network connect shop-ingress forj-ingress
 
 ### 4. Register the hostname
 
-Registration uses the Let's Encrypt production directory by default and accepts its [subscriber agreement](https://letsencrypt.org/repository/). The CLI checks that the upstream accepts TCP connections, then waits for NGINX to activate the route.
+Registration uses the Let's Encrypt production directory by default and accepts its [subscriber agreement](https://letsencrypt.org/repository/). The CLI checks that the upstream accepts TCP connections, then waits for ingress to activate the route.
 
 ```sh
 docker exec forj-ingress ingress register --project shop \
   --domain shop.example.com --upstream shop-web:3000
 ```
 
-Certificate issuance runs in the background. Retry `status` until it prints the domain, issuer, and expiry. Then check that the public URL returns the response you expect from the app.
+The first TLS connection starts certificate issuance on Go. Retry `status` until it prints the domain, issuer, and expiry. Then check that the public URL returns the response you expect from the app.
 
 ```sh
 docker exec forj-ingress ingress status --domain shop.example.com
@@ -121,26 +136,26 @@ docker build --target native -t forj-ingress:go .
 docker build --target pooled -t forj-ingress:pooled .
 ```
 
-For standalone Docker on a fresh host, replace the image in [step 2](#2-start-the-shared-proxy) with your chosen tag. Add `--stop-timeout 35` before the image name. For raw ports, use the [TCP and UDP example](#forward-tcp-and-udp) instead.
+For standalone Docker on a fresh host, replace the image in [step 2](#2-start-the-shared-proxy) with your chosen tag. For raw ports, use the [TCP and UDP example](#forward-tcp-and-udp) instead.
 
 Both Go images start ACME issuance on the first TLS handshake for a registered name. The first connection may need a retry. Certificates live under `/data/go-acme`. Active requests finish on their original upstream after a route change. Run `docker exec forj-ingress ingress drain --domain shop.example.com` to wait up to 30 seconds for the previous upstream's requests to finish. Shutdown allows 30 seconds for HTTP requests. WebSockets must reconnect after a restart.
 
 ### Pooled HTTP/1.1
 
-The pooled image reuses buffers and upstream connections. It accepts GET, HEAD, POST, PUT, PATCH, DELETE, and OPTIONS on the pooled path. Other HTTP/1.1 methods receive 405. The TLS server allows 2,048 concurrent connections. Each route's pool allows 1,024 upstream connections. When all are busy, a request waits up to 250 ms for a connection before returning HTTP 502. HTTP/2 and protocol upgrades use Go's standard reverse proxy.
+The pooled image reuses buffers and upstream connections. It accepts GET, HEAD, POST, PUT, PATCH, DELETE, and OPTIONS on the pooled path. Other HTTP/1.1 methods receive 405. The listener accepts up to 2,048 concurrent connections. A route can open up to 2,048 upstream connections on demand. When all are busy, a request waits up to 250 ms for a connection before returning HTTP 502. HTTP/2 and protocol upgrades use Go's standard reverse proxy.
 
 ### Deploy with GoForj
 
 With the [GoForj Compose preview](https://github.com/goforj/goforj/pull/453), run this from your project checkout to serve HTTPS on a fresh Docker host.
 
 ```sh
-forj deploy --host deploy@shop.example.com --domain shop.example.com --ingress native
+forj deploy --host deploy@shop.example.com --domain shop.example.com
 forj deploy:status
 ```
 
-Use `--ingress native` for Go's standard HTTP library or `--ingress pooled` for the [pooled HTTP/1.1 build](#pooled-http11). The CLI verifies the pinned Go modules and builds the image on the host. Run `forj deploy` to reuse it. Other projects on that host can use just `--domain`. Choosing a different proxy stops the deployment and leaves the existing proxy in place.
+On a fresh host, the CLI verifies the pinned source and builds standard Go Ingress. Later deployments reuse the shared proxy. Use `--ingress native` to require standard Go or `--ingress pooled` to select the [pooled HTTP/1.1 build](#pooled-http11). If another engine already serves the host, an explicit choice stops the deployment and leaves that proxy running.
 
-The first managed HTTPS deployment defaults to the v0.1.0 NGINX release. To use your own trusted Go image on a fresh host, omit `--ingress` and set `FORJ_INGRESS_IMAGE` to an image already on that host. This bypasses the verified build.
+To supply your own trusted Go image on a fresh host, omit `--ingress` and set `FORJ_INGRESS_IMAGE` to an image already on that host. This bypasses the verified build.
 
 If your app also listens on port 7000, publish TCP and UDP on port 9000 with a separate project proxy.
 

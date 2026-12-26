@@ -313,7 +313,7 @@ Also test persistent HTTPS and mixed API requests while the cleartext listener i
 ./bench/run --host docker@lab --pooled --cases tls api --seconds 5 --repeat 2
 ```
 
-Other operating systems use the full pooled server for every redirect. The standard Go image and default NGINX image keep their existing HTTP listeners.
+Other operating systems use the full pooled server for every redirect. The standard Go image and NGINX compatibility image keep their existing HTTP listeners.
 
 The [origin-read scheduling experiment](experiments/README.md) preserved protocol handling and dial deadlines but reduced mixed API throughput and increased HTTPS tail latency. Its four-proxy comparison and source patch remain available for reproduction.
 
