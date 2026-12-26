@@ -1,0 +1,10 @@
+{
+  "plan": "smoke:5:800:200:0,mixed:5:800:200:60",
+  "start": "2026-12-26T22:27:21.789186995Z",
+  "http2": 25,
+  "states": [
+    "running 0 false 0",
+    "exited 0 false 0"
+  ],
+  "events": {}
+}

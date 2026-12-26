@@ -29,6 +29,8 @@ The [first run](pooled-before/environment.json) recorded 7,600 HTTP 502 response
 
 These are single runs of the same traffic plans. The driver source stayed the same. The Go build includes the source revision, so driver hashes differ across checkouts. The original five-image table still shows the earlier builds and their failures.
 
+On a host without a managed proxy, `forj deploy --domain shop.lab.test --ingress pooled` [started the same image](pooled-cli/launch.json) as the successful pressure test. Ledger reused it without an engine flag. The [two-app smoke test](pooled-cli/pooled/smoke/run.json) verified all 10,300 requests with zero misses or client retries. Repeat it with `--variant pooled --bootstrap --cases smoke`.
+
 ## Reproduce the checks
 
 From the repository root, replay the samples and check the table values offline.

@@ -322,6 +322,21 @@ class DeploymentTest(unittest.TestCase):
                     report,
                 )
 
+    def test_pooled_bootstrap_used_the_pressure_test_image(self):
+        root = Path(__file__).parent / "observations" / "forj-deploy-856b4f73"
+        source = root / "pooled-cli"
+        meta = json.loads((source / "environment.json").read_text())
+        self.assertFalse(meta["dirty"])
+        self.assertEqual(meta["variant"], "pooled")
+        self.assertIn("856b4f731bcf", meta["cli"])
+        pressure = json.loads((root / "pooled-after/environment.json").read_text())
+        self.assertEqual(meta["image"], pressure["image"])
+        self.assertEqual(meta["image"], json.loads((source / "launch.json").read_text())[-1])
+        rows, oom = replay.read_case(source / "pooled", "smoke")
+        self.assertFalse(oom)
+        self.assertEqual(sum(row["offered"] for row in rows), 10_300)
+        self.assertFalse(any(row["retries"] or replay.misses(row) for row in rows))
+
     def test_recorded_comparison(self):
         root = Path(__file__).parent / "observations" / "forj-deploy-7cd30aa"
         runs = sorted(root.glob("run-*"))
@@ -495,12 +510,12 @@ class DeploymentTest(unittest.TestCase):
             forward.assert_called_once_with("/bin/docker", ["/bin/docker", *target, "build"])
 
     def test_pooled_launch_preserves_only_the_requested_variant(self):
-        record = Path(__file__).parent / "observations" / "forj-deploy-856b4f73" / "default"
-        args = json.loads((record / "launch.json").read_text())
+        record = Path(__file__).parent / "observations" / "forj-deploy-856b4f73"
+        args = json.loads((record / "default/launch.json").read_text())
+        pooled = json.loads((record / "pooled-cli/launch.json").read_text())
         env = bootstrap.environment(self.path, "docker@lab", lab.proxy_options("lab"), "pooled")
         target = ["--host", env["LAB_HOST"]]
         label = "dev.goforj.ingress.variant=pooled"
-        pooled = [*args[:-1], "--label", label, args[-1]]
         with patch.object(bootstrap.subprocess, "check_output", return_value="edge\n") as execute:
             with self.assertRaisesRegex(RuntimeError, "unexpected"):
                 bootstrap.launch([*target, *args], self.path, env)
