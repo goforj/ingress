@@ -1,0 +1,34 @@
+{
+  "plan": "warm:5:50:50:0,deploy:175:50:50:0",
+  "start": "2026-12-26T05:51:56.764342926Z",
+  "http2": 25,
+  "states": [
+    "running 0 false 0",
+    "exited 0 false 0"
+  ],
+  "events": {
+    "upgrade": "2026-12-26T05:52:09Z",
+    "stream": "2026-12-26T05:52:10Z",
+    "deadline": "2026-12-26T05:53:00Z",
+    "retry": "2026-12-26T05:53:26Z",
+    "upgraded": "2026-12-26T05:53:50Z",
+    "redeploy": "2026-12-26T05:53:52Z",
+    "verified": "2026-12-26T05:54:23Z"
+  },
+  "receipts": {
+    "deployed": {
+      "expected": 1800,
+      "received": 1800,
+      "missing": [],
+      "unexpected": [],
+      "duplicates": 0
+    },
+    "recreated": {
+      "expected": 1800,
+      "received": 1800,
+      "missing": [],
+      "unexpected": [],
+      "duplicates": 0
+    }
+  }
+}

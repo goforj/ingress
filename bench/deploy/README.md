@@ -63,6 +63,8 @@ During the run, Shop adds a nullable column, deploys the second handler and depl
 
 ### Retry a deployment while writes continue
 
+[See the SQLite and PostgreSQL results](records/995efddf/report.md) with the CLI revision that reports where HTTPS traffic goes after a drain timeout.
+
 Use the updated CLI and standard Go Ingress for this test. Run one case at a time. Replace `sqlite-drain` with `postgres-drain` for PostgreSQL.
 
 ```sh

@@ -229,6 +229,31 @@ class DeploymentTest(unittest.TestCase):
             lab.remove_app(self.path, "shop")
         self.assertEqual(removed, ["shop-app:latest", "shop-migrate_app:latest", "unused"])
 
+    def test_recorded_migration_during_drain(self):
+        root = Path(__file__).parent / "deploy" / "records" / "995efddf"
+        report = (root / "report.md").read_text()
+        for db, name in (("sqlite", "SQLite"), ("postgres", "PostgreSQL 16")):
+            case = db + "-drain"
+            source = root / db
+            folder = source / "native" / case
+            meta = json.loads((source / "environment.json").read_text())
+            self.assertFalse(meta["dirty"])
+            self.assertIn("995efddf0508", meta["cli"])
+            with self.subTest(db=db), contextlib.redirect_stdout(io.StringIO()):
+                self.assertTrue(lab.summarize(folder))
+                rows, oom = replay.read_case(source / "native", case)
+                self.assertFalse(oom)
+                self.assertEqual(sum(row["offered"] for row in rows), 18_000)
+                self.assertEqual(sum(row["http2"] for row in rows), 4_500)
+                self.assertEqual(sum(row["post"] for row in rows if row["stream"] == "shop"), 1_800)
+                self.assertFalse(any(row["retries"] or replay.misses(row) for row in rows))
+                p99 = {row["stream"]: row["us"][2] / 1000 for row in rows if row["phase"] == "deploy"}
+                self.assertIn(
+                    f"| [{name}]({db}/native/{case}/run.json) | "
+                    f"{p99['shop']:.2f} ms | {p99['ledger']:.2f} ms |",
+                    report,
+                )
+
     def test_recorded_comparison(self):
         root = Path(__file__).parent / "observations" / "forj-deploy-7cd30aa"
         runs = sorted(root.glob("run-*"))
