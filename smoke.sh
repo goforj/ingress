@@ -2,6 +2,7 @@
 # Test only an isolated Docker network with throwaway keys and no published ports.
 set -eu
 image=${1:-forj-ingress:dev}
+replacement=${2:-}
 tmp=$(mktemp -d)
 prefix=ingress-test-$$
 proxy=$prefix-edge
@@ -58,6 +59,19 @@ if manage register --project other --domain shop.lab.test --upstream "$prefix-ca
 if manage register --project shop --domain shop.lab.test --upstream "$prefix-ca:3999"; then exit 1; fi
 manage register --project other --domain two.lab.test --upstream "$prefix-ca:3000"
 check two.lab.test
+if [ -n "$replacement" ]; then
+ # A host cutover must preserve every route and leave the previous engine usable.
+ routes=$(manage list)
+ original=$image
+ for image in "$replacement" "$original"; do
+  docker stop -t 35 "$proxy" >/dev/null
+  docker rm "$proxy" >/dev/null
+  start
+  test "$(manage list)" = "$routes"
+  check shop.lab.test
+  check two.lab.test
+ done
+fi
 manage remove --project other --domain two.lab.test
 if manage status --domain two.lab.test; then exit 1; fi
 check shop.lab.test
