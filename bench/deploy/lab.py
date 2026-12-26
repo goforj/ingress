@@ -415,18 +415,23 @@ def trial(root, output, routing, projects, issuer, case):
         }
         (result / "run.json").write_text(json.dumps(info, indent=2) + "\n")
         check(code == "0", "traffic client failed")
-        return summarize(result)
+        return summarize(result, allow_oom=output.name in CONTROLS)
 
 
-def summarize(result):
+def summarize(result, *, allow_oom=False):
     """Reconcile each second with the plan, including omitted and failed requests."""
     meta = json.loads((result / "run.json").read_text())
-    check(meta["states"] == ["running 0 false 0", "exited 0 false 0"], "proxy or client failed")
+    oom = allow_oom and meta["states"] == ["exited 137 true 0", "exited 0 false 0"]
+    check(
+        oom or meta["states"] == ["running 0 false 0", "exited 0 false 0"], "proxy or client failed"
+    )
+    if oom:
+        print(f"{result.parent.name} exceeded its memory limit. This trial failed.")
     rows = [json.loads(s) for s in (result / "samples.jsonl").read_text().splitlines()]
     by_key = {(r["phase"], r["stream"], r["second"]): r for r in rows}
     check(len(rows) == len(by_key), "duplicate traffic sample")
     cursor = 0
-    passed = True
+    passed = not oom
     for part in meta["plan"].split(","):
         phase, seconds, *rates = part.split(":")
         end = cursor + int(seconds)
@@ -579,11 +584,14 @@ def execute(args, root, stack):
         success &= trial(root, args.output / variant, (net, edge, cert), projects, issuer, case)
     if args.controls:
         for engine in CONTROLS:
-            with contextlib.ExitStack() as controls:
-                routing = static_proxy(controls, root, projects, engine)
-                for case in args.cases:
-                    if case != "switch":
-                        success &= trial(root, args.output / engine, routing, projects, issuer, case)
+            for case in args.cases:
+                if case == "switch":
+                    continue
+                # A failed control must not contaminate the next independent workload.
+                with contextlib.ExitStack() as controls:
+                    temp = controls.enter_context(tempfile.TemporaryDirectory(dir=root))
+                    routing = static_proxy(controls, Path(temp), projects, engine)
+                    success &= trial(root, args.output / engine, routing, projects, issuer, case)
     return success
 
 

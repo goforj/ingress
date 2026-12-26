@@ -33,7 +33,7 @@ Each run creates Shop and Ledger with `forj new` and deploys both through `forj 
 | `pressure` | Hold fast traffic at 1,000 requests/sec to Shop and 4,000 to Ledger. Add 1,000 and then 3,200 requests/sec to a Shop handler that waits 500 ms. Remove the slow traffic and measure recovery. |
 | `burst` | Repeat the ramp with the first client's 512 in-flight limit per fast route. A full queue counts as a skip. |
 
-The proxy gets two CPUs and 256 MiB. The client gets three CPUs and 512 MiB. The Apps use the generated service defaults. Only the managed images support the CLI release switch. The two static controls use the same deployed Apps and a separate certificate.
+The proxy gets two CPUs and 256 MiB. The client gets three CPUs and 512 MiB. The Apps use the generated service defaults. Only the managed images support the CLI release switch. Each static trial starts a new control proxy with its own test certificate and the same deployed Apps. If Docker stops a control at its memory limit, that trial fails and the remaining independent trials can still run.
 
 ## Read the results
 

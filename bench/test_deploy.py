@@ -21,7 +21,7 @@ class DeploymentTest(unittest.TestCase):
             "events": {"verified": "2026-12-26T03:46:30Z"},
         }
 
-    def replay(self, sequence, drop=False, edit=None):
+    def replay(self, sequence, drop=False, edit=None, allow_oom=False):
         base = {
             "phase": "deploy",
             "stream": "shop",
@@ -42,7 +42,7 @@ class DeploymentTest(unittest.TestCase):
         (self.path / "run.json").write_text(json.dumps(self.run_info))
         (self.path / "samples.jsonl").write_text("".join(json.dumps(row) + "\n" for row in rows))
         with contextlib.redirect_stdout(io.StringIO()):
-            return lab.summarize(self.path)
+            return lab.summarize(self.path, allow_oom=allow_oom)
 
     def test_live_switch(self):
         self.assertTrue(self.replay(["shop-v1", "shop-v2", "shop-v2", "shop-v1"]))
@@ -76,6 +76,16 @@ class DeploymentTest(unittest.TestCase):
         self.run_info["states"][0] = "running 0 false 1"
         with self.assertRaisesRegex(RuntimeError, "proxy or client failed"):
             self.replay(seq)
+
+    def test_control_oom_always_fails(self):
+        seq = ["shop-v1", "shop-v2", "shop-v2", "shop-v1"]
+        self.run_info["states"][0] = "exited 137 true 0"
+        with self.assertRaisesRegex(RuntimeError, "proxy or client failed"):
+            self.replay(seq)
+        self.assertFalse(self.replay(seq, allow_oom=True))
+        self.run_info["states"][1] = "exited 1 false 0"
+        with self.assertRaisesRegex(RuntimeError, "proxy or client failed"):
+            self.replay(seq, allow_oom=True)
 
     def test_transport_totals(self):
         self.run_info["plan"] = "normal:4:1:0:0"
