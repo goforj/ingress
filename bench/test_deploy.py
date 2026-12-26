@@ -8,7 +8,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from deploy import lab, replay
+from deploy import lab, receipts, replay
 
 
 class DeploymentTest(unittest.TestCase):
@@ -166,3 +166,65 @@ class DeploymentTest(unittest.TestCase):
         self.assertEqual(data["pressure", "cpu"], "155%")
         self.assertEqual(data["ramp", "memory"], "170.0")
         self.assertNotIn(("deploy", "shop", "p99"), data)
+
+    def test_ledger_of_writes(self):
+        expected = sorted(receipts.expected_ids())
+        self.assertEqual(len(expected), 1800)
+        self.assertIn("0-0-0", expected)
+        self.assertIn("0-179-46", expected)
+        good = receipts.reconcile(expected)
+        self.assertTrue(receipts.verified({"deployed": good, "recreated": good}))
+        damaged = receipts.reconcile([expected[1], "other", *expected[1:]])
+        self.assertEqual(damaged["duplicates"], 1)
+        self.assertEqual(damaged["missing"], [expected[0]])
+        self.assertEqual(damaged["unexpected"], ["other"])
+        for phase in ("deployed", "recreated"):
+            with self.subTest(phase=phase):
+                self.assertFalse(
+                    receipts.verified({"deployed": good, "recreated": good, phase: damaged})
+                )
+
+    def test_database_requires_saved_audit(self):
+        self.run_info["plan"] = receipts.PLAN
+        (self.path / "run.json").write_text(json.dumps(self.run_info))
+        (self.path / "samples.jsonl").write_text("")
+        with self.assertRaisesRegex(RuntimeError, "missing database verification"):
+            lab.summarize(self.path)
+
+    def test_database_scaffold(self):
+        migration = self.path / "migrations/app/default"
+        migration.mkdir(parents=True)
+
+        def make(*args, **kwargs):
+            if args[0] == "forj":
+                path = migration / ("1_" + args[2] + ".go")
+                path.write_text("Up {\n// New table\n}\n// Down reverses\nDown {\n// New table\n}")
+
+        controller = self.path / "controller.go"
+        receipts.initialize(make, self.path, controller, "shop1")
+        receipts.expand(make, self.path)
+        self.assertIn("example.com/shop1/internal/resources/database", controller.read_text())
+        self.assertIn('s.CreateTable("receipts"', (migration / "1_create_receipts.go").read_text())
+        self.assertIn('s.AddColumn("receipts"', (migration / "1_add_note.go").read_text())
+        (migration / "1_add_note.go").write_text("changed layout")
+        with self.assertRaisesRegex(RuntimeError, "unexpected migration scaffold"):
+            receipts.expand(lambda *a, **kw: None, self.path)
+
+    def test_shared_service_image_cleanup(self):
+        compose = self.path / "deploy/production/compose.yaml"
+        compose.parent.mkdir(parents=True)
+        compose.touch()
+        removed = []
+
+        def docker(*args):
+            if args[:2] == ("image", "ls"):
+                if "--format" in args:
+                    return "shop-app:latest\nshop-migrate_app:latest\nmanual:latest\nshop-preview:v3"
+                return "unused"
+            if args[:2] == ("image", "rm"):
+                removed.append(args[-1])
+            return ""
+
+        with patch.object(lab, "docker", docker):
+            lab.remove_app(self.path, "shop")
+        self.assertEqual(removed, ["shop-app:latest", "shop-migrate_app:latest", "unused"])

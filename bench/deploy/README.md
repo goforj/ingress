@@ -35,6 +35,19 @@ Each run creates Shop and Ledger with `forj new` and deploys both through `forj 
 
 The proxy gets two CPUs and 256 MiB. The client gets three CPUs and 512 MiB. The Apps use the generated service defaults. Only the managed images support the CLI release switch. Each static trial starts a new control proxy with its own test certificate and the same deployed Apps. If Docker stops a control at its memory limit, that trial fails and the remaining independent trials can still run.
 
+## Verify writes across a schema change
+
+Use a fresh set of Apps for each database. Shop starts with the API preset and a receipts table. Use `--cases postgres` instead of `--cases sqlite` to run with a Compose-managed PostgreSQL service. Run either case on its own, without `--controls`.
+
+```sh
+python3 -B bench/deploy/lab.py --host docker@lab --variant native \
+  --image ingress:lab-native --cases sqlite --output /tmp/shop-sqlite
+```
+
+For three minutes the client sends 50 requests/sec to each App. Ten of Shop's requests each second insert a unique ID and a 1 KiB payload. The App acknowledges a write only after it commits. Ledger echoes requests and keeps its original container.
+
+During the run, Shop adds a nullable column, deploys the second handler and deploys the first handler again with the expanded schema. The test checks all 1,800 stored IDs and payloads, runs `forj --env production down` and `up` for Shop, then checks them again. Inspect `run.json` for the two receipt counts and any missing, duplicate or unexpected IDs. A failed request still counts as a failure when the write reached the database.
+
 ## Compare all five images
 
 Run all three managed images against the same host with the same checkout and CLI. Add `--controls` to exactly one run. Each test needs its own output directory. For example, after the full native run above, use the following commands.

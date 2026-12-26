@@ -17,6 +17,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent))
+from deploy import receipts
 from proxies import CADDY, TRAEFIK
 
 PLANS = {
@@ -26,6 +27,7 @@ PLANS = {
     "pressure": "warm:5:800:200:0,baseline:20:1000:4000:0,slow:30:1000:4000:1000,pressure:30:1000:4000:3200,recovery:30:1000:4000:0",
 }
 PLANS["burst"] = PLANS["ramp"]
+PLANS.update(dict.fromkeys(receipts.COMPONENTS, receipts.PLAN))
 APPS = ("shop", "ledger")
 ALIASES = ["--network-alias", "shop.lab.test", "--network-alias", "ledger.lab.test"]
 LIMITS = ["--cpus", "2", "--memory", "256m", "--memory-swap", "256m"]
@@ -67,15 +69,23 @@ def remove_app(path, project):
         return
     docker("compose", "-p", project, "-f", compose, "down", "--volumes", "--remove-orphans")
     labels = f"label=com.docker.compose.project={project}"
-    for image in set(docker("image", "ls", "-aq", "--no-trunc", "--filter", labels).splitlines()):
-        docker("image", "rm", image)
+    # App and migration can share one image ID. Remove only our tags before unused builds.
+    tags = docker("image", "ls", "--filter", labels, "--format", "{{.Repository}}:{{.Tag}}")
+    for tag in tags.splitlines():
+        if tag.startswith(project + "-") and tag.endswith(":latest"):
+            docker("image", "rm", "--no-prune", tag)
+    unused = docker(
+        "image", "ls", "-aq", "--no-trunc", "--filter", labels, "--filter", "dangling=true"
+    )
+    for image in set(unused.splitlines()):
+        docker("image", "rm", "--no-prune", image)
     owned = docker("network", "ls", "-q", "--filter", f"label=dev.goforj.proxy={project}")
     for net in owned.splitlines():
         if docker("network", "inspect", "--format", "{{.Name}}", net) == project + "-ingress":
             docker("network", "rm", net)
 
 
-def fixture(root, name, project):
+def fixture(root, name, project, database=None):
     path = root / name
     run(
         "forj",
@@ -87,7 +97,7 @@ def fixture(root, name, project):
         "--path",
         name,
         "--components",
-        "cli,web_api,docker",
+        receipts.COMPONENTS[database] if database else "cli,web_api,docker",
         "--atlas",
         "skip",
         "--no-global",
@@ -95,6 +105,9 @@ def fixture(root, name, project):
         cwd=root,
     )
     controller = path / CONTROLLER
+    if database:
+        receipts.initialize(run, path, controller, project)
+        return
     text = controller.read_text()
     original = 'web.NewRoute(http.MethodGet, "/hello", c.Hello),'
     check(original in text and "// Hello is" in text, "unexpected generated controller")
@@ -185,8 +198,8 @@ def probe(issuer, name, version):
     check(body == f"{name}-v{version}", f"wrong {name} revision")
 
 
-def switch(root, projects, issuer, driver):
-    """Exercise a live update, a failed readiness check and a rollback from broken source."""
+def switch(root, projects, issuer, driver, database=False):
+    """Change Shop under traffic and verify that Ledger keeps its original instance."""
     shop = root / "shop"
     file = shop / CONTROLLER
     launcher = shop / "internal/cmd/run_cmd.go"
@@ -218,11 +231,24 @@ def switch(root, projects, issuer, driver):
 
     try:
         verify(1)
+        if database:
+            receipts.expand(run, shop)
         file.write_text(controller.replace('"shop-v1"', '"shop-v2"'))
         mark("upgrade")
-        handoff("deploy", "--json")
+        if database:
+            run("forj", "deploy", "--json", cwd=shop)
+        else:
+            handoff("deploy", "--json")
         mark("upgraded")
         verify(2)
+        if database:
+            # Deploy the original handler on the expanded schema. Database rollback stays disabled.
+            file.write_text(controller)
+            mark("redeploy")
+            run("forj", "deploy", "--json", cwd=shop)
+            verify(1)
+            mark("verified")
+            return events
         serving = identity(projects["shop"])
         descriptor = shop / "deploy/production/compose.yaml"
         saved = descriptor.read_bytes()
@@ -353,6 +379,30 @@ def save_samples(raw, edge, driver, dest):
     dest.write_text(json.dumps(samples, separators=(",", ":")) + "\n")
 
 
+def audit_writes(root, issuer):
+    """Check every committed payload before and after recreating the Compose stack."""
+
+    def read():
+        ids = docker(
+            "exec",
+            issuer,
+            "curl",
+            "-fsS",
+            "--max-time",
+            "10",
+            "--cacert",
+            CA,
+            "https://shop.lab.test/api/v1/receipts",
+        )
+        return receipts.reconcile(ids.splitlines())
+
+    deployed = read()
+    for operation in ("down", "up"):
+        run("forj", "--env", "production", operation, cwd=root / "shop")
+    probe(issuer, "shop", 1)
+    return {"deployed": deployed, "recreated": read()}
+
+
 def trial(root, output, routing, projects, issuer, case):
     net, edge, cert = routing
     result = output / case
@@ -388,9 +438,9 @@ def trial(root, output, routing, projects, issuer, case):
                 stdout=stats,
             )
             try:
-                if case == "switch":
+                if case == "switch" or case in receipts.COMPONENTS:
                     time.sleep(7)
-                    events = switch(root, projects, issuer, driver)
+                    events = switch(root, projects, issuer, driver, case in receipts.COMPONENTS)
                 code = docker("wait", driver, timeout=300)
             finally:
                 watcher.terminate()
@@ -413,6 +463,8 @@ def trial(root, output, routing, projects, issuer, case):
             "states": statuses,
             "events": events,
         }
+        if case in receipts.COMPONENTS and code == "0":
+            info["receipts"] = audit_writes(root, issuer)
         (result / "run.json").write_text(json.dumps(info, indent=2) + "\n")
         check(code == "0", "traffic client failed")
         return summarize(result, allow_oom=output.name in CONTROLS)
@@ -432,6 +484,11 @@ def summarize(result, *, allow_oom=False):
     check(len(rows) == len(by_key), "duplicate traffic sample")
     cursor = 0
     passed = not oom
+    if result.name in receipts.COMPONENTS or meta["plan"] == receipts.PLAN:
+        check(meta["plan"] == receipts.PLAN and "receipts" in meta, "missing database verification")
+        for when, record in meta["receipts"].items():
+            print(f"{when}: {record['received']:,} of {record['expected']:,} writes recorded")
+        passed &= receipts.verified(meta["receipts"])
     for part in meta["plan"].split(","):
         phase, seconds, *rates = part.split(":")
         end = cursor + int(seconds)
@@ -473,7 +530,7 @@ def summarize(result, *, allow_oom=False):
                     and not any(min(v2) < x < max(v2) for x in v1),
                     "wrong release order",
                 )
-                check("verified" in meta["events"], "incomplete rollback")
+                check("verified" in meta["events"], "incomplete rollback or redeployment")
             failures = {k: n for k, n in counts.items() if k not in allowed}
             passed &= not failures
             latency = f"{total['us'][2] / 1000:.3f} ms" if total["us"] else "n/a"
@@ -540,7 +597,8 @@ def execute(args, root, stack):
             and not docker("network", "ls", "-q", "--filter", "label=dev.goforj.proxy=" + project),
             "test project already exists",
         )
-        fixture(root, name, slug)
+        database = args.cases[0] if name == "shop" and args.cases[0] in receipts.COMPONENTS else None
+        fixture(root, name, slug, database)
         projects[name] = project
         stack.callback(remove_app, root / name, project)
     net = network(stack, projects["shop"] + "-edge")
@@ -608,6 +666,8 @@ def main():
     args = parser.parse_args()
     if args.output.exists() or len(args.cases) != len(set(args.cases)):
         parser.error("choose a new output directory and distinct cases")
+    if set(args.cases).intersection(receipts.COMPONENTS) and (len(args.cases) != 1 or args.controls):
+        parser.error("run one database case at a time without --controls")
     if args.controls and args.cases == ["switch"]:
         parser.error("only managed GoForj images support the deployment case")
     os.umask(0o077)
