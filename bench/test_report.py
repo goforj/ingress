@@ -295,6 +295,15 @@ class Reports(unittest.TestCase):
             if (path / "samples.jsonl.gz").is_file():
                 continue  # test_archived_soaks replays compressed per-minute samples.
             with self.subTest(observation=path.name):
+                launch = path / "default" / "launch.json"
+                if launch.is_file():
+                    # test_deployment_fix_records replays the separate switch and pressure trials.
+                    args = json.loads(launch.read_text())
+                    meta = json.loads((launch.parent / "environment.json").read_text())
+                    self.assertEqual(args[-1], meta["image"])
+                    self.assertIn("dev.goforj.proxy=go-v1", args)
+                    self.assertNotIn("dev.goforj.ingress.variant=pooled", args)
+                    continue
                 if (path / "run-native" / "environment.json").is_file():
                     runs = sorted(path.glob("run-*"))
                     tables = "\n".join(replay.tables(runs))

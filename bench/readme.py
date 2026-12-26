@@ -244,6 +244,12 @@ def deployment_section():
                 "NGINX used the v0.1.0 release."
             ),
             (
+                "In [follow-up tests](bench/observations/forj-deploy-856b4f73/report.md), "
+                "the new Go default verified all 1,055,000 requests during deployment. "
+                "The updated pooled build verified all 681,000 requests in the slow-app test. "
+                "The table above preserves the original five-image comparison."
+            ),
+            (
                 f"[See latency and memory](bench/{DEPLOY}/report.md) · "
                 "[Run the test](bench/deploy/README.md)"
             ),

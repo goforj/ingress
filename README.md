@@ -348,6 +348,8 @@ Standard Go Ingress completed all **2,711,000 requests with no retries**. We upd
 
 Traefik reached the 256 MiB memory limit in the slow test. N/A means the proxy had static routes during the comparison. NGINX used the v0.1.0 release.
 
+In [follow-up tests](bench/observations/forj-deploy-856b4f73/report.md), the new Go default verified all 1,055,000 requests during deployment. The updated pooled build verified all 681,000 requests in the slow-app test. The table above preserves the original five-image comparison.
+
 [See latency and memory](bench/observations/forj-deploy-7cd30aa/report.md) · [Run the test](bench/deploy/README.md)
 
 <!-- benchmarks:end -->

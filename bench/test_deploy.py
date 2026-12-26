@@ -277,6 +277,39 @@ class DeploymentTest(unittest.TestCase):
                     report,
                 )
 
+    def test_deployment_fix_records(self):
+        root = Path(__file__).parent / "observations" / "forj-deploy-856b4f73"
+        report = (root / "report.md").read_text()
+        for folder, label, variant, case, misses, retries in (
+            ("nginx", "NGINX v0.1.0", "release", "switch", 4, 51),
+            ("native", "Go before", "native", "switch", 0, 0),
+            ("default", "Go default", "native", "switch", 0, 0),
+            ("pooled-before", "Pooled before", "pooled", "pressure", 27_883, 0),
+            ("pooled-after", "Pooled after", "pooled", "pressure", 0, 0),
+        ):
+            with self.subTest(folder=folder):
+                meta = json.loads((root / folder / "environment.json").read_text())
+                self.assertFalse(meta["dirty"])
+                self.assertEqual(meta["variant"], variant)
+                self.assertIn("856b4f731bcf" if folder == "default" else "dbe4cfb50d36", meta["cli"])
+                rows, oom = replay.read_case(root / folder / variant, case)
+                self.assertFalse(oom)
+                scheduled = sum(row["offered"] for row in rows)
+                self.assertEqual(scheduled, 1_055_000 if case == "switch" else 681_000)
+                self.assertEqual(sum(map(replay.misses, rows)), misses)
+                self.assertEqual(sum(row["retries"] for row in rows), retries)
+                if case == "switch":
+                    self.assertEqual(sum(row["post"] for row in rows), 206_800)
+                    self.assertEqual(sum(row["http2"] for row in rows), 263_750)
+                phase = "deploy" if case == "switch" else "pressure"
+                p99 = {r["stream"]: r["us"][2] / 1000 for r in rows if r["phase"] == phase}
+                _, memory = replay.peak(root / folder / variant / case)
+                self.assertIn(
+                    f"| [{label}]({folder}/{variant}/{case}/run.json) | {scheduled:,} | {misses:,} | "
+                    f"{retries} | {p99['shop']:,.3f} | {p99['ledger']:,.3f} | {memory} |",
+                    report,
+                )
+
     def test_recorded_comparison(self):
         root = Path(__file__).parent / "observations" / "forj-deploy-7cd30aa"
         runs = sorted(root.glob("run-*"))

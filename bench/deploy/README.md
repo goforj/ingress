@@ -4,6 +4,8 @@ Check whether two generated GoForj Apps keep returning the right responses when 
 
 [Compare all five images](../observations/forj-deploy-7cd30aa/report.md) during a traffic ramp, a live deployment and a surge of slow requests. The report includes the failed trials and a command to regenerate the tables offline.
 
+[Check the follow-up trials](../observations/forj-deploy-856b4f73/report.md) for the native Go default and the larger pooled HTTP/1.1 connection limit.
+
 ## Run it
 
 Use a dedicated Linux amd64 or arm64 Docker host with Compose, available over SSH. The test reserves the name `forj-ingress` and refuses to run alongside a managed proxy. Run the commands below from the ingress repository root with Python 3.10+, Go 1.27, the Docker CLI and the [Compose preview of forj](https://github.com/goforj/goforj/pull/453) on your path. The five-image comparison used [this CLI revision](https://github.com/goforj/goforj/commit/7cd30aa9204bc2051b0910152e4859455d88992e).
