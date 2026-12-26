@@ -6,8 +6,9 @@ import json
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
-from deploy import lab
+from deploy import lab, replay
 
 
 class DeploymentTest(unittest.TestCase):
@@ -124,3 +125,44 @@ class DeploymentTest(unittest.TestCase):
         )
         with self.assertRaisesRegex(RuntimeError, "no Docker"):
             lab.save_samples("", "a", "b", target)
+
+    def test_comparison_inputs(self):
+        def run(variant, **overrides):
+            path = self.path / variant
+            path.mkdir(exist_ok=True)
+            meta = dict.fromkeys(("docker", "cli", "go", "source", "driver"), "fixture")
+            meta.update(variant=variant, dirty=False, **overrides)
+            (path / "environment.json").write_text(json.dumps(meta))
+            return path
+
+        native, pooled, release = map(run, ("native", "pooled", "release"))
+        with self.assertRaisesRegex(RuntimeError, "need native"):
+            replay.load_runs([native, pooled, release])
+        for engine in lab.CONTROLS:
+            (native / engine).mkdir()
+        self.assertEqual(set(replay.load_runs([native, pooled, release])), set(replay.COLUMNS))
+        with self.assertRaisesRegex(RuntimeError, "invalid variant"):
+            replay.load_runs([run("caddy")])
+        with self.assertRaisesRegex(RuntimeError, "duplicate run"):
+            replay.load_runs([native, native])
+        with self.assertRaisesRegex(RuntimeError, "mismatched run environment"):
+            replay.load_runs([native, run("release", driver="other")])
+
+    def test_comparison_excludes_partial_latency_after_oom(self):
+        engine = self.path / "traefik"
+        self.run_info.update(http2=25, states=["exited 137 true 0", "exited 0 false 0"])
+        for case in ("ramp", "pressure"):
+            self.path = engine / case
+            self.path.mkdir(parents=True)
+            self.replay(["shop-v1", "shop-v2", "shop-v2", "shop-v1"], allow_oom=True)
+            (self.path / "resources.json").write_text(
+                json.dumps({"proxy": [["155.2%", "170MiB"], ["8%", "768KiB"], ["0%", "0B"]]})
+            )
+        with self.assertRaisesRegex(RuntimeError, "unexpected workload"):
+            replay.metrics(engine)
+        with patch.dict(lab.PLANS, dict.fromkeys(["ramp", "pressure"], self.run_info["plan"])):
+            data = replay.metrics(engine)
+        self.assertEqual(data["ramp", "result"], "OOM")
+        self.assertEqual(data["pressure", "cpu"], "155%")
+        self.assertEqual(data["ramp", "memory"], "170.0")
+        self.assertNotIn(("deploy", "shop", "p99"), data)

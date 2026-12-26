@@ -35,6 +35,21 @@ Each run creates Shop and Ledger with `forj new` and deploys both through `forj 
 
 The proxy gets two CPUs and 256 MiB. The client gets three CPUs and 512 MiB. The Apps use the generated service defaults. Only the managed images support the CLI release switch. Each static trial starts a new control proxy with its own test certificate and the same deployed Apps. If Docker stops a control at its memory limit, that trial fails and the remaining independent trials can still run.
 
+## Compare all five images
+
+Run all three managed images against the same host with the same checkout and CLI. Add `--controls` to exactly one run. Each test needs its own output directory. For example, after the full native run above, use the following commands.
+
+```sh
+docker --host ssh://docker@lab build --target pooled -t ingress:lab-pooled .
+python3 -B bench/deploy/lab.py --host docker@lab --variant pooled \
+  --image ingress:lab-pooled --output /tmp/pooled-results
+python3 -B bench/deploy/lab.py --host docker@lab --variant release \
+  --image ghcr.io/goforj/ingress:v0.1.0 --output /tmp/release-results
+python3 -B bench/deploy/replay.py /tmp/native-results /tmp/pooled-results /tmp/release-results
+```
+
+The last command reads the saved files offline and prints Markdown tables. A complete run with failures is still useful for comparison. The report counts skipped requests as misses and displays retries separately. All p99 values are in milliseconds. OOM means Docker stopped the proxy at its memory limit. Partial latency numbers are omitted for that case. Static proxies have no managed deployment result.
+
 ## Read the results
 
 A nonzero exit means a setup or verification failed, or at least one scheduled request failed or was skipped. Check the counts first. Overload can produce failures by design. A client timeout includes time waiting for a connection. A skip means the client never sent the request.
