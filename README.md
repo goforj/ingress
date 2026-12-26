@@ -339,16 +339,16 @@ Traefik reached the 256 MiB memory limit in the slow test. N/A means the proxy h
 
 ### Sustained traffic
 
-In [four hours](bench/soaks/cli-55c7aad-4h/report.md), clients verified **973,871 exchanges with zero traffic errors** through standard Go Ingress. We tested both Go images built by the CLI. Each switched backends 48 times and renewed a short-lived certificate 23 times through a private issuer.
+In a [22-hour run](bench/soaks/validated-22h/report.md) of the shared proxy, standard Go Ingress handled **5,356,611 exchanges with zero traffic errors**. It switched backends 264 times and renewed a short-lived certificate 131 times through a private issuer.
 
-The clients sent traffic at fixed rates and skipped ticks when a reply ran late. Standard Go completed 99.946% of its schedule. The chart shows anonymous memory sampled once a minute.
+The clients sent traffic at fixed rates and skipped ticks when a reply ran late. Standard Go completed 99.952% of its schedule. All five proxies finished without traffic errors. The chart shows anonymous memory sampled once a minute.
 
 <picture>
-  <source media="(max-width: 600px)" srcset="bench/soaks/cli-55c7aad-4h/memory-compact.svg">
-  <img src="bench/soaks/cli-55c7aad-4h/memory.svg" alt="Memory samples for both Go builds, Traefik, Caddy and NGINX. Standard Go peaked at 11.77 MiB.">
+  <source media="(max-width: 600px)" srcset="bench/soaks/validated-22h/memory-compact.svg">
+  <img src="bench/soaks/validated-22h/memory.svg" alt="Memory samples for both Go builds, Traefik, Caddy and NGINX over 22 hours. Standard Go peaked at 11.74 MiB.">
 </picture>
 
-[See all five results](bench/soaks/cli-55c7aad-4h/report.md) · [Run the test](bench/README.md#run-a-soak-test)
+[CLI images tested for four hours](bench/soaks/cli-55c7aad-4h/report.md) · [Earlier client errors](bench/observations/initial-23h/report.md) · [Run the test](bench/README.md#run-a-soak-test)
 
 ### Run the comparison
 

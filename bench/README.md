@@ -172,7 +172,11 @@ Each client sends its own ID and sequence number and checks the complete reply. 
 
 ## Run a soak test
 
-The [four-hour run](soaks/cli-55c7aad-4h/report.md) used both images the [GoForj CLI](https://github.com/goforj/goforj/blob/7cd30aa9204bc2051b0910152e4859455d88992e/internal/forj/deploy_ingress_image.go) built from [`55c7aad`](https://github.com/goforj/ingress/commit/55c7aad1a7a5262a89da617bece790ca41415bf3). Across all five proxies, the clients verified 4,682,489 exchanges and reported no traffic errors. Check the schedule coverage and protocol mix before comparing totals.
+In [22 hours of mixed traffic](soaks/validated-22h/report.md), clients verified 25,753,011 exchanges across five proxies without a traffic error. Standard Go completed 99.952% of its schedule. Each Go build switched backends 264 times and renewed a short-lived certificate 131 times through a private issuer.
+
+The [initial 23-hour run](observations/initial-23h/report.md) recorded 110 errors on NGINX. The client tried to reuse connections after the server sent `Connection: close`. The [corrected driver](https://github.com/goforj/ingress/commit/cd44daa2d24b5998c9f52fefdc16ccd00583b3a9) opened a new connection for the next request. Both runs used the same five image IDs and overlapped on the lab host. These errors are separate from the [four missed responses during a deployment](observations/forj-deploy-7cd30aa/report.md).
+
+Both long runs used the [shared proxy code at `cd44daa`](https://github.com/goforj/ingress/tree/cd44daa2d24b5998c9f52fefdc16ccd00583b3a9). We also tested the two images the [GoForj CLI](https://github.com/goforj/goforj/blob/7cd30aa9204bc2051b0910152e4859455d88992e/internal/forj/deploy_ingress_image.go) builds from [`55c7aad`](https://github.com/goforj/ingress/commit/55c7aad1a7a5262a89da617bece790ca41415bf3), which adds standalone TCP and UDP listeners. In that [four-hour run](soaks/cli-55c7aad-4h/report.md), the clients verified 4,682,489 exchanges across five proxies and reported no traffic errors. Check the schedule coverage and protocol mix before comparing totals.
 
 Use the soak test to check connections, route changes and certificate renewal under steady traffic. For maximum throughput, use [the short comparisons](#compare-a-change).
 

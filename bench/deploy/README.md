@@ -6,7 +6,7 @@ Check whether two generated GoForj Apps keep returning the right responses when 
 
 ## Run it
 
-Use a dedicated Linux amd64 or arm64 Docker host with Compose, available over SSH. The test reserves the name `forj-ingress` and refuses to run alongside a managed proxy. Run the commands below from the ingress repository root with Python 3.10+, Go 1.27, the Docker CLI and the [Compose preview of forj](https://github.com/goforj/goforj/pull/453) on your path. The recorded tests used [this CLI revision](https://github.com/goforj/goforj/commit/7cd30aa9204bc2051b0910152e4859455d88992e).
+Use a dedicated Linux amd64 or arm64 Docker host with Compose, available over SSH. The test reserves the name `forj-ingress` and refuses to run alongside a managed proxy. Run the commands below from the ingress repository root with Python 3.10+, Go 1.27, the Docker CLI and the [Compose preview of forj](https://github.com/goforj/goforj/pull/453) on your path. The five-image comparison used [this CLI revision](https://github.com/goforj/goforj/commit/7cd30aa9204bc2051b0910152e4859455d88992e).
 
 ```sh
 docker --host ssh://docker@lab build --target native -t ingress:lab-native .
@@ -21,7 +21,7 @@ python3 -B bench/deploy/lab.py --host docker@lab --variant native \
   --image ingress:lab-native --controls --output /tmp/native-results
 ```
 
-Use `--target pooled` and `--variant pooled` for the pooled Go build. For the default NGINX release, load the trusted release image on the lab daemon and pass `--variant release --image ghcr.io/goforj/ingress:v0.1.0`. Use a distinct tag for each build. The command removes its generated projects, containers, networks and volumes on exit. The supplied ingress image and the results stay available.
+Use `--target pooled` and `--variant pooled` for the pooled Go build. For the default NGINX release, [load the verified archive](../../README.md#1-load-the-release) on the lab host and pass `--variant release --image ghcr.io/goforj/ingress:v0.1.0`. Use a distinct tag for each build. The command removes its generated projects, containers, networks and volumes on exit. The supplied ingress image and the results stay available.
 
 ## What the test measures
 
