@@ -399,6 +399,17 @@ func BenchmarkBufferedForward(b *testing.B) {
 	}
 }
 
+// TestUpstreamCapacity protects slow routes from queuing behind a smaller origin pool.
+func TestUpstreamCapacity(t *testing.T) {
+	server, client := Server(nil), NewClient("origin:80")
+	if server.Concurrency != 2048 || client.MaxConns != server.Concurrency {
+		t.Fatalf("HTTP/1.1 listener limit %d, upstream limit %d", server.Concurrency, client.MaxConns)
+	}
+	if client.ConnsCount() != 0 || client.MaxIdemponentCallAttempts != 1 {
+		t.Fatal("upstream capacity must be allocated on demand without replaying requests")
+	}
+}
+
 // TestUpstreamBurst checks that a short burst waits for reuse without opening more origin sockets.
 func TestUpstreamBurst(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { io.WriteString(w, "ok") }))

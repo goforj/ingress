@@ -58,14 +58,17 @@ func stripConnectionHeaders(h hopHeaders) {
 	}
 }
 
+// connectionLimit allows one upstream request per admitted HTTP/1.1 connection.
+// A lower route cap makes slow requests queue even while the listener has capacity.
+const connectionLimit = 2048
+
 // NewClient owns a single upstream connection pool for one route.
 func NewClient(addr string) *fasthttp.HostClient {
 	return &fasthttp.HostClient{
 		Addr: addr,
 		// Leave room for forwarding headers alongside a 4 KiB body in one upstream write.
-		WriteBufferSize: 8 << 10,
-		MaxConns:        1024,
-		// A burst can fill the origin pool before the listener reaches its own limit.
+		WriteBufferSize:           8 << 10,
+		MaxConns:                  connectionLimit,
 		MaxConnWaitTimeout:        250 * time.Millisecond,
 		MaxIdleConnDuration:       time.Minute,
 		MaxIdemponentCallAttempts: 1,
@@ -153,7 +156,7 @@ func Server(handler fasthttp.RequestHandler) *fasthttp.Server {
 		Handler:               handler,
 		StreamRequestBody:     true,
 		MaxRequestBodySize:    65536,
-		Concurrency:           2048,
+		Concurrency:           connectionLimit,
 		NoDefaultServerHeader: true,
 		IdleTimeout:           time.Minute,
 	}
