@@ -13,9 +13,13 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
       - name: Check all Go modules and replay benchmark records
         run: ./bench/verify
-      - run: docker build -t forj-ingress:dev . && ./smoke.sh
-      - run: docker build --target native -t forj-ingress:go . && ./smoke.sh forj-ingress:go
-      - run: ./bench/smoke-ports
+      - name: Verify the default image serves HTTPS, TCP and UDP with Go
+        run: |
+          docker build -t forj-ingress:dev .
+          test "$(docker image inspect -f '{{index .Config.Labels "dev.goforj.ingress"}}' forj-ingress:dev)" = go-v1
+          ./smoke.sh
+          ./bench/smoke-ports forj-ingress:dev
+      - run: docker build --target nginx -t forj-ingress:nginx . && ./smoke.sh forj-ingress:nginx
       - run: docker build --target pooled -t forj-ingress:pooled . && ./smoke.sh forj-ingress:pooled
   publish:
     if: startsWith(github.ref, 'refs/tags/v') && github.event_name == 'push'
