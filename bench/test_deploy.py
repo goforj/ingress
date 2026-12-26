@@ -65,7 +65,7 @@ class DeploymentTest(unittest.TestCase):
 
     def test_require_complete_samples(self):
         seq = ["shop-v1", "shop-v2", "shop-v2", "shop-v1"]
-        with self.assertRaises((RuntimeError, KeyError)):
+        with self.assertRaisesRegex(RuntimeError, "missing sample"):
             self.replay(seq, drop=True)
         with self.assertRaisesRegex(RuntimeError, "duplicate"):
             self.replay(seq, edit=lambda rows: rows.append(rows[0]))
@@ -76,6 +76,26 @@ class DeploymentTest(unittest.TestCase):
         self.run_info["states"][0] = "running 0 false 1"
         with self.assertRaisesRegex(RuntimeError, "proxy or client failed"):
             self.replay(seq)
+
+    def test_transport_totals(self):
+        self.run_info["plan"] = "normal:4:1:0:0"
+        seq = ["shop-v1"] * 3 + ["connection"]
+
+        def recorded(rows):
+            for row in rows:
+                row["phase"] = "normal"
+            for i in (-1, -2):
+                rows[i]["details"] = {"POST HTTP/1 reused EOF": 1}
+
+        def bad_total(rows):
+            recorded(rows)
+            rows[-1]["details"] = {}
+
+        self.assertFalse(self.replay(seq, edit=recorded))
+        with self.assertRaisesRegex(RuntimeError, "wrong transport details"):
+            self.replay(seq, edit=bad_total)
+        with self.assertRaisesRegex(RuntimeError, "unmatched transport failures"):
+            self.replay(["shop-v1"] * 4, edit=recorded)
 
     def test_resource_samples(self):
         readings = [

@@ -2,13 +2,18 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"crypto/x509"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -149,5 +154,98 @@ func TestReport(t *testing.T) {
 	}
 	if dec.More() {
 		t.Fatal("unexpected extra row")
+	}
+}
+
+// fakeTransport provides a repeatable timeout without relying on a slow network.
+type fakeTransport func(*http.Request) (*http.Response, error)
+
+// RoundTrip implements the test transport without changing the scheduling code.
+func (f fakeTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	return f(r)
+}
+
+// TestScheduledRequests verifies the workload mix and accounts for queue time.
+func TestScheduledRequests(t *testing.T) {
+	shop := newLane("shop", nil, false)
+	for i, c := range shop.clients {
+		c.Transport = fakeTransport(func(r *http.Request) (*http.Response, error) {
+			id := r.Header.Get("X-Check")
+			body := reads
+			if r.Method == http.MethodPost {
+				payload, err := io.ReadAll(r.Body)
+				if err != nil {
+					return nil, err
+				}
+				body = string(payload)
+			}
+			return &http.Response{StatusCode: 200, ProtoMajor: i + 1, Body: io.NopCloser(strings.NewReader("shop-v1/" + id + "/" + body))}, nil
+		})
+	}
+	out := make(chan sample, 101)
+	plan := []stage{{"load", 1, [3]int{100, 0, 0}}, {"last", 1, [3]int{1, 0, 0}}}
+	shop.run(plan, 0, 25, time.Now().Add(-999*time.Millisecond), out)
+	close(out)
+	var counts [2]stats
+	for s := range out {
+		if s.elapsed < s.late || s.late < 0 || s.outcome != "shop-v1" || s.stage != s.second {
+			t.Fatal(s)
+		}
+		counts[s.stage].add(s)
+	}
+	if counts[0].Offered != 100 || counts[0].H2 != 25 || counts[0].Post != 20 || counts[1].Offered != 1 {
+		t.Fatal(counts)
+	}
+	shop.clients[0].Transport = fakeTransport(func(*http.Request) (*http.Response, error) {
+		return nil, context.DeadlineExceeded
+	})
+	if got := shop.request(&sample{}, "timeout"); got != "timeout" {
+		t.Fatal(got)
+	}
+}
+
+// TestIncompleteOutput rejects a broken writer even if the requests succeeded.
+func TestIncompleteOutput(t *testing.T) {
+	reader, writer := io.Pipe()
+	reader.Close()
+	defer writer.Close()
+	in := make(chan sample, 3)
+	in <- sample{stage: 1, stream: 0, outcome: "shop-v1"}
+	in <- sample{stage: 0, stream: 1, outcome: "ledger-v1"}
+	in <- sample{stage: 0, stream: 0, outcome: "shop-v1"}
+	close(in)
+	if err := report(writer, []stage{{name: "warm"}, {name: "steady"}}, []lane{{name: "shop"}, {name: "ledger"}}, in); !errors.Is(err, io.ErrClosedPipe) {
+		t.Fatal(err)
+	}
+}
+
+// TestTransportDetail ensures failed requests can be separated from retries at an HTTPS switch.
+func TestTransportDetail(t *testing.T) {
+	for _, tc := range []struct {
+		err  error
+		kind string
+	}{
+		{io.EOF, "EOF"}, {io.ErrUnexpectedEOF, "unexpected EOF"}, {syscall.ECONNRESET, "connection reset"},
+		{syscall.EPIPE, "broken pipe"}, {net.ErrClosed, "closed"}, {context.DeadlineExceeded, "timeout"},
+		{errors.New("example.test"), "other"},
+	} {
+		err := fmt.Errorf("request to example.test: %w", tc.err)
+		got := transportDetail("POST", 1, 1, true, err)
+		if got != "POST HTTP/1 reused "+tc.kind {
+			t.Fatal(got)
+		}
+		var group stats
+		for range 2 {
+			group.add(sample{outcome: "connection", detail: got})
+		}
+		if group.Counts["connection"] != 2 || group.Details[got] != 2 {
+			t.Fatal(group)
+		}
+	}
+	if got := transportDetail("GET", 2, 0, false, io.EOF); got != "GET HTTP/2 unassigned EOF" {
+		t.Fatal(got)
+	}
+	if got := transportDetail("GET", 1, 1, false, io.EOF); got != "GET HTTP/1 fresh EOF" {
+		t.Fatal(got)
 	}
 }

@@ -19,6 +19,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 )
 
@@ -41,7 +42,7 @@ type lane struct {
 
 type sample struct {
 	stage, stream, second int
-	outcome               string
+	outcome, detail       string
 	elapsed, late         int
 	h2, post              bool
 	retries               int
@@ -52,6 +53,7 @@ type stats struct {
 	Lane            string         `json:"stream"`
 	Second          int            `json:"second"`
 	Counts          map[string]int `json:"counts"`
+	Details         map[string]int `json:"details,omitempty"`
 	Offered         int            `json:"offered"`
 	H2              int            `json:"http2"`
 	Post            int            `json:"post"`
@@ -157,10 +159,15 @@ func (l *lane) request(s *sample, id string) string {
 		proto = 2
 	}
 	var conns atomic.Int32
-	trace := &httptrace.ClientTrace{GotConn: func(httptrace.GotConnInfo) { conns.Add(1) }}
+	var reused atomic.Bool
+	trace := &httptrace.ClientTrace{GotConn: func(info httptrace.GotConnInfo) {
+		reused.Store(info.Reused)
+		conns.Add(1)
+	}}
 	resp, err := l.clients[proto-1].Do(req.WithContext(httptrace.WithClientTrace(req.Context(), trace)))
 	s.retries = max(int(conns.Load())-1, 0)
 	if err != nil {
+		s.detail = transportDetail(method, proto, conns.Load(), reused.Load(), err)
 		var ne net.Error
 		if errors.As(err, &ne) && ne.Timeout() {
 			return "timeout"
@@ -170,6 +177,7 @@ func (l *lane) request(s *sample, id string) string {
 	defer resp.Body.Close()
 	data, err := io.ReadAll(io.LimitReader(resp.Body, 2048))
 	if err != nil {
+		s.detail = transportDetail(method, proto, conns.Load(), reused.Load(), err)
 		return "read"
 	}
 	if resp.StatusCode != 200 {
@@ -186,6 +194,33 @@ func (l *lane) request(s *sample, id string) string {
 		return version
 	}
 	return "wrong_route"
+}
+
+// transportDetail groups transport failures without persisting URLs, addresses or response bodies.
+func transportDetail(method string, proto int, conns int32, reused bool, err error) string {
+	state := "fresh"
+	if conns == 0 {
+		state = "unassigned"
+	} else if reused {
+		state = "reused"
+	}
+	kind := "other"
+	var ne net.Error
+	switch {
+	case errors.As(err, &ne) && ne.Timeout():
+		kind = "timeout"
+	case errors.Is(err, io.EOF):
+		kind = "EOF"
+	case errors.Is(err, io.ErrUnexpectedEOF):
+		kind = "unexpected EOF"
+	case errors.Is(err, syscall.ECONNRESET):
+		kind = "connection reset"
+	case errors.Is(err, syscall.EPIPE):
+		kind = "broken pipe"
+	case errors.Is(err, net.ErrClosed):
+		kind = "closed"
+	}
+	return fmt.Sprintf("%s HTTP/%d %s %s", method, proto, state, kind)
 }
 
 // run sends requests at scheduled times even when earlier requests are still pending.
@@ -235,6 +270,12 @@ func (s *stats) add(m sample) {
 	}
 	s.Offered++
 	s.Counts[m.outcome]++
+	if m.detail != "" {
+		if s.Details == nil {
+			s.Details = make(map[string]int)
+		}
+		s.Details[m.detail]++
+	}
 	if m.outcome == "skipped" {
 		return
 	}

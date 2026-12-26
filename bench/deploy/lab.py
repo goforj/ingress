@@ -12,6 +12,7 @@ import sys
 import tempfile
 import time
 import uuid
+from collections import Counter
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -432,19 +433,29 @@ def summarize(result):
         for name, rate in zip(("shop", "ledger", "slow"), map(int, rates), strict=True):
             if not rate:
                 continue
-            total = by_key.pop((phase, name, -1))
-            block = [by_key.pop((phase, name, i)) for i in range(cursor, end)]
+            try:
+                total = by_key.pop((phase, name, -1))
+                block = [by_key.pop((phase, name, i)) for i in range(cursor, end)]
+            except KeyError as error:
+                raise RuntimeError(f"missing sample {error}") from error
             check(
                 all(r["offered"] == sum(r["counts"].values()) == rate for r in block),
                 "wrong request count",
             )
             for field in ("offered", "post", "http2", "retries"):
                 check(total[field] == sum(r[field] for r in block), f"wrong {field} total")
-            counts = {}
+            counts, details = Counter(), Counter()
             for r in block:
-                for outcome, n in r["counts"].items():
-                    counts[outcome] = counts.get(outcome, 0) + n
-            check(counts == total["counts"], "wrong outcome totals")
+                counts.update(r["counts"])
+                details.update(r.get("details", {}))
+            check(dict(counts) == total["counts"], "wrong outcome totals")
+            check(dict(details) == total.get("details", {}), "wrong transport details")
+            if details:
+                check(
+                    sum(details.values())
+                    == sum(counts[k] for k in ("read", "connection", "timeout")),
+                    "unmatched transport failures",
+                )
             allowed = {"ledger-v1"} if name == "ledger" else {"shop-v1"}
             if phase == "deploy" and name != "ledger":
                 allowed.add("shop-v2")
@@ -465,6 +476,8 @@ def summarize(result):
                 f"{phase:10s} {name:6s} {total['offered']:>8,} scheduled   p99 {latency:>12}   "
                 f"{total['retries']} retries  {failures or ''}"
             )
+            if details:
+                print("  ", dict(details))
         cursor = end
     check(not by_key, "unexpected samples")
     return passed
