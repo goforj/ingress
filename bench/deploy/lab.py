@@ -29,9 +29,10 @@ PLANS = {
     "pressure": "warm:5:800:200:0,baseline:20:1000:4000:0,slow:30:1000:4000:1000,pressure:30:1000:4000:3200,recovery:30:1000:4000:0",
 }
 PLANS["burst"] = PLANS["ramp"]
+PLANS["rollback-drain"] = PLANS["drain"]
 MIGRATED_DRAINS = {name + "-drain": name for name in receipts.COMPONENTS}
 DATABASES = {name: name for name in receipts.COMPONENTS} | MIGRATED_DRAINS
-DRAINS = {"drain", *MIGRATED_DRAINS}
+DRAINS = {"drain", "rollback-drain", *MIGRATED_DRAINS}
 PLANS.update(dict.fromkeys(DATABASES, receipts.PLAN))
 APPS = ("shop", "ledger")
 ALIASES = ["--network-alias", "shop.lab.test", "--network-alias", "ledger.lab.test"]
@@ -224,7 +225,8 @@ def probe(issuer, name, version):
 
 def verify_stream(result):
     """A successful drain exercise needs every ordered event from the old release."""
-    expected = "".join(f"data: shop-v1 {index}\n\n" for index in range(75))
+    version = 2 if result.name == "rollback-drain" else 1
+    expected = "".join(f"data: shop-v{version} {index}\n\n" for index in range(75))
     # The archived copy keeps the final blank SSE line intact in a compressed fixture.
     path = result / "stream.txt"
     data = (
@@ -237,25 +239,29 @@ def verify_stream(result):
 
 def check_deadline(attempt, project, case):
     """The original stream benchmark predates the CLI recovery guidance."""
+    rollback = case == "rollback-drain"
+    message = attempt.stderr + (attempt.stdout if rollback else "")
     check(
         attempt.returncode
-        and not attempt.stdout
-        and "requests still active on shop.lab.test" in attempt.stderr,
+        and (rollback or not attempt.stdout)
+        and "requests still active on shop.lab.test" in message,
         "expected the native drain deadline",
     )
-    if case in MIGRATED_DRAINS:
+    if rollback or case in MIGRATED_DRAINS:
         check(
-            f"HTTPS for shop.lab.test points to {project}-handoff." in attempt.stderr
-            and "retry the same command" in attempt.stderr,
+            f"HTTPS for shop.lab.test points to {project}-handoff." in message
+            and "retry the same command" in message,
             "missing active destination or safe retry guidance",
         )
 
 
 def drain_and_retry(shop, project, issuer, result, mark):
     """Exceed the drain deadline without abandoning a streaming response or stopping the old App."""
+    rollback = result.name == "rollback-drain"
+    command = ["forj", "deploy:rollback"] if rollback else ["forj", "deploy", "--json"]
     serving = identity(project)
     url = "https://shop.lab.test/api/v1/stream"
-    command = [
+    request = [
         "docker",
         "exec",
         issuer,
@@ -268,12 +274,12 @@ def drain_and_retry(shop, project, issuer, result, mark):
         CA,
         url,
     ]
-    with subprocess.Popen(command, stdout=subprocess.PIPE, text=True) as stream:
+    with subprocess.Popen(request, stdout=subprocess.PIPE, text=True) as stream:
         first = stream.stdout.readline()
-        check(first == "data: shop-v1 0\n", "old stream did not start")
+        check(first == f"data: shop-v{2 if rollback else 1} 0\n", "old stream did not start")
         mark("stream")
         attempt = subprocess.run(
-            ["forj", "deploy", "--json"],
+            command,
             cwd=shop,
             text=True,
             capture_output=True,
@@ -282,15 +288,24 @@ def drain_and_retry(shop, project, issuer, result, mark):
         )
         check_deadline(attempt, project, result.name)
         mark("deadline")
-        probe(issuer, "shop", 2)
+        probe(issuer, "shop", 1 if rollback else 2)
         probe(issuer, "ledger", 1)
+        if rollback:
+            status = run("forj", "deploy:status", cwd=shop)
+            check(
+                f"{project}-handoff:3000" in status
+                and "forj deploy:rollback" in status
+                and "Repair " not in status,
+                "status did not offer to resume the rollback",
+            )
+            mark("resume")
         check(identity(project) == serving, "replaced the App before its stream finished")
         check(stream.poll() is None, "stream ended before the new route served traffic")
         (result / "stream.txt").write_text(first + stream.stdout.read())
         check(stream.wait(timeout=10) == 0, "stream request failed")
     verify_stream(result)
     mark("retry")
-    run("forj", "deploy", "--json", cwd=shop)
+    run(*command, cwd=shop)
 
 
 def switch(root, projects, issuer, driver, result):
@@ -331,7 +346,7 @@ def switch(root, projects, issuer, driver, result):
             receipts.expand(run, shop)
         file.write_text(controller.replace('"shop-v1"', '"shop-v2"'))
         mark("upgrade")
-        if result.name in DRAINS:
+        if result.name in DRAINS and result.name != "rollback-drain":
             drain_and_retry(shop, projects["shop"], issuer, result, mark)
         elif database:
             run("forj", "deploy", "--json", cwd=shop)
@@ -339,9 +354,22 @@ def switch(root, projects, issuer, driver, result):
             handoff("deploy", "--json")
         mark("upgraded")
         verify(2)
-        if result.name == "drain":
+        if result.name in ("drain", "rollback-drain"):
             mark("rollback")
-            handoff("deploy:rollback")
+            if result.name == "rollback-drain":
+                prior = json.loads(run("forj", "deploy:status", "--json", cwd=shop))
+                # Recovery must use the saved build even when the Project no longer compiles.
+                file.write_text("package hello\nfunc intentionallyBroken(\n")
+                drain_and_retry(shop, projects["shop"], issuer, result, mark)
+                current = json.loads(run("forj", "deploy:status", "--json", cwd=shop))
+                check(
+                    current["upstream"] == projects["shop"] + "-web:3000"
+                    and current["current"]["id"] == prior["previous"]["id"]
+                    and current["previous"]["id"] == prior["current"]["id"],
+                    "the main route or saved release history did not recover",
+                )
+            else:
+                handoff("deploy:rollback")
             verify(1)
             mark("verified")
             return events
@@ -542,7 +570,7 @@ def trial(root, output, routing, projects, issuer, case):
                 stdout=stats,
             )
             try:
-                if case in ("switch", "drain") or case in DATABASES:
+                if case == "switch" or case in DRAINS or case in DATABASES:
                     time.sleep(7)
                     events = switch(root, projects, issuer, driver, result)
                 code = docker("wait", driver, timeout=300)
@@ -593,11 +621,12 @@ def summarize(result, *, allow_oom=False):
         plan = receipts.PLAN if database else PLANS["drain"]
         check(meta["plan"] == plan, "unexpected drain workload")
         recovery = "redeploy" if database else "rollback"
-        check(
-            list(meta["events"])
-            == ["upgrade", "stream", "deadline", "retry", "upgraded", recovery, "verified"],
-            "incomplete stream recovery",
-        )
+        events = ["upgrade", "stream", "deadline", "retry", "upgraded", recovery, "verified"]
+        if result.name == "rollback-drain":
+            events = [
+                "upgrade", "upgraded", "rollback", "stream", "deadline", "resume", "retry", "verified"
+            ]
+        check(list(meta["events"]) == events, "incomplete stream recovery")
         verify_stream(result)
     if result.name in DATABASES or meta["plan"] == receipts.PLAN:
         check(meta["plan"] == receipts.PLAN and "receipts" in meta, "missing database verification")

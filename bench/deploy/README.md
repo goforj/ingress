@@ -34,6 +34,7 @@ Each run creates Shop and Ledger with `forj new` and deploys both through `forj 
 | `switch` | 5,000 requests/sec for 210 seconds. Update Shop, reject a version that exits before readiness and run `forj deploy:rollback` with the broken source still present. Verify Shop moves from v1 to v2 and back, while Ledger keeps the same container. |
 | `pressure` | Hold fast traffic at 1,000 requests/sec to Shop and 4,000 to Ledger. Add 1,000 and then 3,200 requests/sec to a Shop handler that waits 500 ms. Remove the slow traffic and measure recovery. |
 | `drain` | Keep an event stream open past the native drain deadline. Verify traffic on both versions, retry the deploy and roll back. |
+| `rollback-drain` | Roll back during a stream on v2, break the source checkout and resume from the saved release. |
 | `burst` | Repeat the ramp with the first client's 512 in-flight limit per fast route. A full queue counts as a skip. |
 
 The proxy gets two CPUs and 256 MiB. The client gets three CPUs and 512 MiB. The Apps use the generated service defaults. Only the managed images support the CLI release switch. Each static trial starts a new control proxy with its own test certificate and the same deployed Apps. If Docker stops a control at its memory limit, that trial fails and the remaining independent trials can still run.
@@ -43,6 +44,15 @@ The proxy gets two CPUs and 256 MiB. The client gets three CPUs and 512 MiB. The
 Run `--cases drain` on its own with `--variant native` and no static controls. It takes three minutes after setup. The client sends 500 requests/sec to each app while one extra HTTP/1.1 connection receives an event every second from Shop v1.
 
 The first deployment must report that requests are still active. The test checks that new requests already reach Shop v2 and that the old Shop container still serves the original stream. Once all 75 events arrive in order, the test retries the deployment, checks that the temporary container has gone and runs `forj deploy:rollback`. The client must see Shop move from v1 to v2 and back while Ledger keeps its original container.
+
+To exercise the same deadline during rollback, use a CLI that supports resuming a rollback. Run this case by itself.
+
+```sh
+python3 -B bench/deploy/lab.py --host docker@lab --variant native \
+  --image ingress:lab-native --cases rollback-drain --output /tmp/shop-rollback
+```
+
+After the upgrade the test breaks the generated source, opens a stream on Shop v2 and runs `forj deploy:rollback`. New requests must reach v1 while the original stream finishes on v2. The test checks the recovery command in `forj deploy:status`, retries the rollback and verifies the main route, both release IDs and removal of the temporary container.
 
 The saved `stream.txt` and `run.json` record the event sequence and deployment steps. The 75 events are separate from the scheduled request count.
 

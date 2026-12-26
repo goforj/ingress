@@ -303,6 +303,27 @@ class DeploymentTest(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "incomplete stream recovery"):
                 self.replay(sequence)
 
+    def test_rollback_drain_needs_the_second_release_and_resume_hint(self):
+        sequence = ["shop-v1", "shop-v2", "shop-v2", "shop-v1"]
+        events = [
+            "upgrade", "upgraded", "rollback", "stream", "deadline", "resume", "retry", "verified"
+        ]
+        self.run_info["events"] = dict.fromkeys(events, "2026-12-26T03:46:30Z")
+        self.path = self.path / "rollback-drain"
+        self.path.mkdir()
+        self.assertEqual(lab.PLANS[self.path.name], lab.PLANS["drain"])
+        sample = self.path / "stream.txt"
+        original = "".join(f"data: shop-v2 {index}\n\n" for index in range(75))
+        with patch.dict(lab.PLANS, drain=self.run_info["plan"]):
+            sample.write_text(original.replace("v2", "v1"))
+            with self.assertRaisesRegex(RuntimeError, "truncated or mixed"):
+                self.replay(sequence)
+            sample.write_text(original)
+            self.assertTrue(self.replay(sequence))
+            del self.run_info["events"]["resume"]
+            with self.assertRaisesRegex(RuntimeError, "incomplete stream recovery"):
+                self.replay(sequence)
+
     def test_combined_stream_needs_redeployment_and_intact_receipts(self):
         sequence = ["shop-v1", "shop-v2", "shop-v2", "shop-v1"]
         events = ["upgrade", "stream", "deadline", "retry", "upgraded", "redeploy", "verified"]
@@ -342,8 +363,11 @@ class DeploymentTest(unittest.TestCase):
             result.stderr = text
             with self.assertRaisesRegex(RuntimeError, "missing active destination"):
                 lab.check_deadline(result, project, "sqlite-drain")
-        result.stderr = " ".join([deadline, destination, guidance])
+        result.stderr = f"{deadline} {destination} {guidance}"
         lab.check_deadline(result, project, "postgres-drain")
+        result.stdout = "Restoring shop\n"
+        lab.check_deadline(result, project, "rollback-drain")
+        result.stdout = ""
         result.returncode = 0
         with self.assertRaisesRegex(RuntimeError, "expected the native drain"):
             lab.check_deadline(result, project, "postgres-drain")
@@ -381,7 +405,7 @@ class DeploymentTest(unittest.TestCase):
             ["--variant", "native", "--controls"],
             ["ramp", "--variant", "native"],
         ):
-            for case in ("drain", "sqlite-drain", "postgres-drain"):
+            for case in ("drain", "rollback-drain", "sqlite-drain", "postgres-drain"):
                 error = io.StringIO()
                 with (
                     self.subTest(args=args, case=case),
