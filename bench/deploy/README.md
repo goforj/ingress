@@ -86,13 +86,13 @@ During the run, Shop adds a nullable column, deploys the second handler and depl
 
 ### Retry a deployment while writes continue
 
-[See the SQLite and PostgreSQL results](records/995efddf/report.md) with the CLI revision that reports where HTTPS traffic goes after a drain timeout.
+Compare the [fresh-host tests](records/856b4f73/report.md) with the [earlier SQLite and PostgreSQL runs](records/995efddf/report.md) using a prestarted image.
 
 Use the updated CLI and standard Go Ingress for this test. Run one case at a time. Replace `sqlite-drain` with `postgres-drain` for PostgreSQL.
 
 ```sh
 python3 -B bench/deploy/lab.py --host docker@lab --variant native \
-  --image ingress:lab-native --cases sqlite-drain --output /tmp/shop-sqlite-drain
+  --bootstrap --cases sqlite-drain --output /tmp/shop-sqlite-drain
 ```
 
 Shop keeps a 75-second event stream open while the schema changes. The CLI must report the active replacement and explain how to retry. The test verifies all 75 events came from the original App while the new version handled fresh requests. After the stream finishes, the test retries the deploy, restores the first handler on the expanded schema and checks every receipt before and after a restart. It never rolls back the database.

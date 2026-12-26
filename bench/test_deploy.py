@@ -231,7 +231,13 @@ class DeploymentTest(unittest.TestCase):
         self.assertEqual(removed, ["shop-app:latest", "shop-migrate_app:latest", "unused"])
 
     def test_recorded_migration_during_drain(self):
-        root = Path(__file__).parent / "deploy" / "records" / "995efddf"
+        self.check_migration_record("995efddf0508")
+
+    def test_recorded_fresh_host_migration(self):
+        self.check_migration_record("856b4f731bcf", fresh=True)
+
+    def check_migration_record(self, cli, fresh=False):
+        root = Path(__file__).parent / "deploy" / "records" / cli[:8]
         report = (root / "report.md").read_text()
         for db, name in (("sqlite", "SQLite"), ("postgres", "PostgreSQL 16")):
             case = db + "-drain"
@@ -239,7 +245,12 @@ class DeploymentTest(unittest.TestCase):
             folder = source / "native" / case
             meta = json.loads((source / "environment.json").read_text())
             self.assertFalse(meta["dirty"])
-            self.assertIn("995efddf0508", meta["cli"])
+            self.assertIn(cli, meta["cli"])
+            if fresh:
+                launch = json.loads((source / "launch.json").read_text())
+                self.assertIn("dev.goforj.proxy=go-v1", launch)
+                self.assertNotIn("dev.goforj.ingress.variant=pooled", launch)
+                self.assertEqual(launch[-1], meta["image"])
             with self.subTest(db=db), contextlib.redirect_stdout(io.StringIO()):
                 self.assertTrue(lab.summarize(folder))
                 rows, oom = replay.read_case(source / "native", case)
