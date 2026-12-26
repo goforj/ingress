@@ -4,6 +4,7 @@ from pathlib import Path
 
 import charts
 import report
+from deploy import replay
 from proxies import NAMES
 
 ROOT = Path(__file__).resolve().parent
@@ -12,6 +13,7 @@ IMAGES = ROOT.parent / "docs" / "images"
 GUIDE = ROOT / "README.md"
 CLIENTS = (4, 64, 512)
 SWEEP = "observations/pooled-sweep-486fcca"
+DEPLOY = "observations/forj-deploy-7cd30aa"
 
 
 def row(label, cells):
@@ -216,9 +218,43 @@ def guide_tables():
     return replace_section(text, "transports", table("Clients", transports))
 
 
+def deployment_section():
+    """Keep the compact table in sync with the per-second deployment samples."""
+    runs = replay.load_runs(sorted((ROOT / DEPLOY).glob("run-*")))
+    lines = ["| Image | Deploy | Ramp | Slow app |", "|---|---:|---:|---:|"]
+    for name, label in replay.COLUMNS.items():
+        data = replay.metrics(runs[name])
+        lines.append(
+            row(label, [data.get((case, "misses"), "N/A") for case in ("switch", "ramp", "pressure")])
+        )
+    return "\n\n".join(
+        [
+            "### Two apps on one host",
+            (
+                "Standard Go Ingress completed all **2,711,000 requests with no retries**. "
+                "We updated one app, rejected an unhealthy release and rolled back while the second app kept serving."
+            ),
+            (
+                "**Missed requests** include requests the client could not send. "
+                "The ramp reached 20,000 requests/sec. The slow app held about 1,600 requests open."
+            ),
+            "\n".join(lines),
+            (
+                "Traefik reached the 256 MiB memory limit in the slow test. N/A means the proxy had static routes during the comparison. "
+                "NGINX used the v0.1.0 release."
+            ),
+            (
+                f"[See latency and memory](bench/{DEPLOY}/report.md) · "
+                "[Run the test](bench/deploy/README.md)"
+            ),
+        ]
+    )
+
+
 def artifacts():
     plan, groups, redirects = confirmations()
     section, tables = snapshot(plan, groups, redirects)
+    section += "\n\n" + deployment_section()
     return {
         README: replace_section(README.read_text(), "benchmarks", section),
         GUIDE: guide_tables(),

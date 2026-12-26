@@ -13,7 +13,7 @@ The [pooled Go build](#pooled-http11) served **449,360 HTTP redirects per second
   <img src="docs/images/throughput.svg" alt="Verified requests per second for GoForj, Traefik, Caddy and NGINX. The benchmark tables below give the results for all four proxies.">
 </picture>
 
-[Latency and memory](#mixed-api-and-persistent-https) · [All ten workloads](#complete-workload-sweep) · [Reproduce the charts](#run-the-comparison)
+[Latency and memory](#mixed-api-and-persistent-https) · [Deploy under load](#two-apps-on-one-host) · [All ten workloads](#complete-workload-sweep) · [Reproduce the charts](#run-the-comparison)
 
 ## Choose an image
 
@@ -316,6 +316,24 @@ Stock Caddy has no raw TCP or UDP listener. **FAIL** means at least one trial fa
 | Idle connections (count) | 10,000 | 10,000 | N/A | 10,000 |
 
 </details>
+
+### Two apps on one host
+
+Standard Go Ingress completed all **2,711,000 requests with no retries**. We updated one app, rejected an unhealthy release and rolled back while the second app kept serving.
+
+**Missed requests** include requests the client could not send. The ramp reached 20,000 requests/sec. The slow app held about 1,600 requests open.
+
+| Image | Deploy | Ramp | Slow app |
+|---|---:|---:|---:|
+| Go native | 0 | 0 | 0 |
+| Go pooled | 0 | 0 | 27,943 |
+| Traefik | N/A | 0 | 556,603 |
+| Caddy | N/A | 0 | 0 |
+| NGINX | 4 | 63,957 | 0 |
+
+Traefik reached the 256 MiB memory limit in the slow test. N/A means the proxy had static routes during the comparison. NGINX used the v0.1.0 release.
+
+[See latency and memory](bench/observations/forj-deploy-7cd30aa/report.md) · [Run the test](bench/deploy/README.md)
 
 <!-- benchmarks:end -->
 

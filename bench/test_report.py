@@ -13,6 +13,7 @@ import proxies
 import readme
 import report
 import worker
+from deploy import replay
 
 
 class Reports(unittest.TestCase):
@@ -294,6 +295,11 @@ class Reports(unittest.TestCase):
             if (path / "samples.jsonl.gz").is_file():
                 continue  # test_archived_soaks replays compressed per-minute samples.
             with self.subTest(observation=path.name):
+                if (path / "run-native" / "environment.json").is_file():
+                    runs = sorted(path.glob("run-*"))
+                    tables = "\n".join(replay.tables(runs))
+                    self.assertIn(tables, (path / "report.md").read_text())
+                    continue
                 dest = self.root / path.name
                 dest.mkdir()
                 for name in ("plan.json", "samples.jsonl"):

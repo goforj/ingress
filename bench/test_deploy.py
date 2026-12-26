@@ -228,3 +228,31 @@ class DeploymentTest(unittest.TestCase):
         with patch.object(lab, "docker", docker):
             lab.remove_app(self.path, "shop")
         self.assertEqual(removed, ["shop-app:latest", "shop-migrate_app:latest", "unused"])
+
+    def test_recorded_comparison(self):
+        root = Path(__file__).parent / "observations" / "forj-deploy-7cd30aa"
+        runs = sorted(root.glob("run-*"))
+        self.assertEqual(len(runs), 3)
+        page = (root.parents[2] / "README.md").read_text()
+        self.assertIn("| Go native | 0 | 0 | 0 |", page)
+        self.assertIn("| Go pooled | 0 | 0 | 27,943 |", page)
+        self.assertIn("| Traefik | N/A | 0 | 556,603 |", page)
+        self.assertIn("| Caddy | N/A | 0 | 0 |", page)
+        self.assertIn("| NGINX | 4 | 63,957 | 0 |", page)
+        native = replay.load_runs(runs)["native"]
+        totals = [
+            row
+            for case in ("switch", "ramp", "pressure")
+            for row in replay.read_case(native, case)[0]
+        ]
+        self.assertEqual(sum(row["offered"] for row in totals), 2_711_000)
+        self.assertFalse(any(row["retries"] or replay.misses(row) for row in totals))
+        cases = sorted((root / "initial").rglob("run.json"))
+        self.assertEqual(len(cases), 12)
+        for case in cases:
+            with self.subTest(case=case), contextlib.redirect_stdout(io.StringIO()):
+                path = case.parent
+                rows, oom = replay.read_case(path.parent, path.name)
+                self.assertTrue(rows)
+                if oom:
+                    self.assertEqual(path.parent.name, "traefik")

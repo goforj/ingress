@@ -2,6 +2,8 @@
 
 Check whether two generated GoForj Apps keep returning the right responses when one changes releases or slows down. The client runs inside Docker with a private test CA. No public DNS, public listener or application credentials are needed.
 
+[Compare all five images](../observations/forj-deploy-7cd30aa/report.md) during a traffic ramp, a live deployment and a surge of slow requests. The report includes the failed trials and a command to regenerate the tables offline.
+
 ## Run it
 
 Use a dedicated Linux amd64 or arm64 Docker host with Compose, available over SSH. The test reserves the name `forj-ingress` and refuses to run alongside a managed proxy. Run the commands below from the ingress repository root with Python 3.10+, Go 1.27, the Docker CLI and the [Compose preview of forj](https://github.com/goforj/goforj/pull/453) on your path. The recorded tests used [this CLI revision](https://github.com/goforj/goforj/commit/7cd30aa9204bc2051b0910152e4859455d88992e).
@@ -37,6 +39,8 @@ The proxy gets two CPUs and 256 MiB. The client gets three CPUs and 512 MiB. The
 
 ## Verify writes across a schema change
 
+The recorded CLI revision uses ordinary Compose replacement when an App has a migration service. During replacement the client can receive HTTP 502 responses. The test reports every failed response, even when all writes are present after restart.
+
 Use a fresh set of Apps for each database. Shop starts with the API preset and a receipts table. Use `--cases postgres` instead of `--cases sqlite` to run with a Compose-managed PostgreSQL service. Run either case on its own, without `--controls`.
 
 ```sh
@@ -69,4 +73,4 @@ A nonzero exit means a setup or verification failed, or at least one scheduled r
 
 `samples.jsonl` contains each one-second window and a row with `second: -1` for each whole phase and stream. The `us` array gives p50, p95, p99, p99.9 and maximum latency in microseconds for verified responses, measured from the scheduled arrival. The `dispatch_us` array measures the client scheduling delay. Retries count additional connections acquired for the same HTTP request. When available, `details` groups connection failures by method, HTTP version, connection use and error. A failed response cannot tell you whether the App processed a write. `resources.json` keeps Docker CPU and memory samples for the proxy and client. `run.json` records timing, release events and exit states.
 
-The tests use a single machine, persistent connections and generated HTTP-only Apps. Database transactions, public network latency and long-lived WebSockets need separate measurements. For a throughput comparison with fixed backends, use the [four-proxy suite](../README.md).
+The tests use a single machine, persistent connections and generated HTTP-only Apps. The optional database cases check writes and restarts. Public network latency and long-lived WebSockets need separate measurements. For a throughput comparison with fixed backends, use the [four-proxy suite](../README.md).
