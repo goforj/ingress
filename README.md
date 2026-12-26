@@ -144,6 +144,8 @@ Both Go images start ACME issuance on the first TLS handshake for a registered n
 
 The pooled image reuses buffers and upstream connections. It accepts GET, HEAD, POST, PUT, PATCH, DELETE, and OPTIONS on the pooled path. Other HTTP/1.1 methods receive 405. The listener accepts up to 2,048 concurrent connections. A route can open up to 2,048 upstream connections on demand. When all are busy, a request waits up to 250 ms for a connection before returning HTTP 502. HTTP/2 and protocol upgrades use Go's standard reverse proxy.
 
+Earlier builds allowed 1,024 upstream connections per route. A repeat `forj deploy` reuses the installed proxy. [Update the pooled image](docs/migrate-nginx.md#update-an-existing-pooled-go-image) during maintenance to pick up the higher limit.
+
 ### Deploy with GoForj
 
 With the [GoForj Compose preview](https://github.com/goforj/goforj/pull/453), run this from your project checkout to serve HTTPS on a fresh Docker host.

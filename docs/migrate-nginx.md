@@ -58,3 +58,26 @@ docker exec forj-ingress ingress list
 ```
 
 Check each domain and app again. Keep the volume and backup. Once the migration is final, retire the unused stopped container without deleting the volume.
+
+## Update an existing pooled Go image
+
+Use the same maintenance window, backup, route inventory and verification steps for a pooled proxy. Confirm the owner and variant before stopping anything.
+
+```sh
+docker inspect -f '{{index .Config.Labels "dev.goforj.proxy"}} {{index .Config.Labels "dev.goforj.ingress.variant"}}' forj-ingress
+# go-v1 pooled
+docker build --target pooled -t forj-ingress:pooled .
+```
+
+Use the following commands in place of the NGINX cutover. Keep the issuer settings and data volume unchanged so the new Go image can reuse the existing certificate cache.
+
+```sh
+docker stop -t 35 forj-ingress
+docker rename forj-ingress forj-ingress-previous
+docker run -d --pull=never --name forj-ingress \
+  --label dev.goforj.proxy=go-v1 --label dev.goforj.ingress.variant=pooled \
+  --restart unless-stopped --stop-timeout 35 \
+  -p 80:80 -p 443:443 -v forj-ingress-data:/data forj-ingress:pooled
+```
+
+Reconnect the project networks and verify every domain as above. To roll back, use `forj-ingress-previous` in place of `forj-ingress-nginx` in the rollback commands.
