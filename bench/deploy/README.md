@@ -16,11 +16,13 @@ python3 -B bench/deploy/lab.py --host docker@lab --variant native \
   --image ingress:lab-native --cases smoke --output /tmp/check-native
 ```
 
-To exercise a fresh host, replace `--image` with `--bootstrap`. This requires the [updated CLI](https://github.com/goforj/goforj/commit/856b4f731bcf05908929f5afb96a08a96661ff65) and `--variant native`. The first deployment supplies only the host and domain for routing. It downloads the pinned source and builds the image on the host.
+To exercise a fresh host, replace `--image` with `--bootstrap`. The [updated CLI](https://github.com/goforj/goforj/commit/856b4f731bcf05908929f5afb96a08a96661ff65) downloads the pinned source and builds the image on the host. The native test supplies only the host and domain for routing. The pooled test adds `--ingress pooled` to the first deployment. In both cases, the second app must reuse that proxy without specifying an engine.
 
 ```sh
 python3 -B bench/deploy/lab.py --host docker@lab --variant native \
   --bootstrap --cases switch --output /tmp/check-default
+python3 -B bench/deploy/lab.py --host docker@lab --variant pooled \
+  --bootstrap --cases smoke --output /tmp/check-pooled
 ```
 
 For that first command, a [Docker adapter](bootstrap.py) checks the launch arguments and records them in `launch.json`. It substitutes the private test network, temporary volume, test issuer and lab resource limits. The adapter rejects an unexpected launch. The CLI selects the image and the lab checks its ID against the running container. This case exercises the CLI's pinned source. Use `--image` to test uncommitted proxy changes.

@@ -203,18 +203,19 @@ def deploy_app(host, root, name, *extra, env=None):
 
 
 def first_deployment(stack, root, net, args):
-    """Exercise the CLI's verified native build, keeping both public ports private."""
-    env = bootstrap.environment(root, args.host, proxy_options(net))
+    """Leave the engine unspecified for the default run and explicitly opt into pooling."""
+    env = bootstrap.environment(root, args.host, proxy_options(net), args.variant)
+    extra = ["--ingress", "pooled"] if args.variant == "pooled" else []
     folder = root / "bootstrap"
     edge = None
     try:
-        result = json.loads(deploy_app(args.host, root, "shop", env=env))
+        result = json.loads(deploy_app(args.host, root, "shop", *extra, env=env))
     finally:
         if (folder / "edge.id").is_file():
             edge = (folder / "edge.id").read_text()
             stack.callback(docker, "rm", "-fv", edge)
     check(edge, "CLI did not create the managed proxy")
-    check(result.get("proxy") == "native", "expected the native Go default")
+    check(result.get("proxy") == args.variant, f"expected {args.variant} Go Ingress")
     launch = (folder / "launch.json").read_text()
     image = docker("inspect", "-f", "{{.Image}}", edge)
     check(image == json.loads(launch)[-1], "running image differs from CLI selection")
@@ -829,15 +830,15 @@ def main():
     parser.add_argument("--variant", required=True, choices=("release", "native", "pooled"))
     source = parser.add_mutually_exclusive_group(required=True)
     source.add_argument("--image", help="trusted local image on the remote daemon")
-    source.add_argument("--bootstrap", action="store_true", help="let forj build the default proxy")
+    source.add_argument("--bootstrap", action="store_true", help="let forj build the Go proxy")
     parser.add_argument("--output", type=Path, required=True, help="new results directory")
     parser.add_argument("--cases", nargs="+", choices=PLANS, default=["ramp", "switch", "pressure"])
     parser.add_argument(
         "--controls", action="store_true", help="also run static cases on Traefik and Caddy"
     )
     args = parser.parse_args()
-    if args.bootstrap and args.variant != "native":
-        parser.error("--bootstrap requires --variant native")
+    if args.bootstrap and args.variant == "release":
+        parser.error("--bootstrap requires --variant native or pooled")
     if args.output.exists() or len(args.cases) != len(set(args.cases)):
         parser.error("choose a new output directory and distinct cases")
     drains = DRAINS.intersection(args.cases)

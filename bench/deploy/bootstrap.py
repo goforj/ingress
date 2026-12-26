@@ -10,7 +10,7 @@ import sys
 from pathlib import Path
 
 
-def environment(root, host, options):
+def environment(root, host, options, variant):
     """Install this adapter only on the first forj deploy subprocess's PATH."""
     folder = root / "bootstrap"
     folder.mkdir()
@@ -23,6 +23,7 @@ def environment(root, host, options):
         LAB_DOCKER=shutil.which("docker"),
         LAB_HOST="ssh://" + host,
         LAB_OPTIONS=json.dumps(options),
+        LAB_VARIANT=variant,
     )
 
 
@@ -34,11 +35,12 @@ def launch(args, folder, env):
     ):
         os.execv(docker, [docker, *args])
     target = ["--host", env["LAB_HOST"]]
+    variant = ["--label", "dev.goforj.ingress.variant=pooled"] if env["LAB_VARIANT"] == "pooled" else []
     expected = [
         "run", "-d", "--pull=never", "--name", "forj-ingress",
         "--label", "dev.goforj.proxy=go-v1", "--restart", "unless-stopped",
         "-p", "80:80", "-p", "443:443", "-v", "forj-ingress-data:/data",
-        "--stop-timeout", "35",
+        "--stop-timeout", "35", *variant,
     ]
     if args[:-1] != target + expected or not re.fullmatch(r"sha256:[0-9a-f]{64}", args[-1]):
         raise RuntimeError("unexpected managed proxy launch, check the CLI and lab adapter")
@@ -49,7 +51,7 @@ def launch(args, folder, env):
 
     edge = run(
         "create", "--pull=never", "--name", "forj-ingress", "--label", "dev.goforj.proxy=go-v1",
-        "--stop-timeout", "35", "-v", "/data", *json.loads(env["LAB_OPTIONS"]), args[-1],
+        "--stop-timeout", "35", *variant, "-v", "/data", *json.loads(env["LAB_OPTIONS"]), args[-1],
     )
     (folder / "edge.id").write_text(edge)
     run("cp", folder.parent / "ingress", edge + ":/etc/")
