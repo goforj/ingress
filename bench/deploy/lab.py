@@ -3,6 +3,7 @@
 
 import argparse
 import contextlib
+import gzip
 import hashlib
 import json
 import os
@@ -208,7 +209,14 @@ def probe(issuer, name, version):
 def verify_stream(result):
     """A successful drain exercise needs every ordered event from the old release."""
     expected = "".join(f"data: shop-v1 {index}\n\n" for index in range(75))
-    check((result / "stream.txt").read_text() == expected, "truncated or mixed event stream")
+    # The archived copy keeps the final blank SSE line intact in a compressed fixture.
+    path = result / "stream.txt"
+    data = (
+        path.read_bytes()
+        if path.is_file()
+        else gzip.decompress((result / "stream.txt.gz").read_bytes())
+    )
+    check(data == expected.encode(), "truncated or mixed event stream")
 
 
 def drain_and_retry(shop, project, issuer, result, mark):

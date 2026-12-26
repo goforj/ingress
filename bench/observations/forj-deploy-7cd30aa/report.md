@@ -65,6 +65,14 @@ For a first managed HTTP deployment with [GoForj #453](https://github.com/goforj
 
 **Slow requests.** Shop served 1,000 fast requests/sec and Ledger served 4,000. A separate Shop handler waited 500 ms per request. The client added 1,000 and then 3,200 of these requests per second for 30 seconds each. The pooled HTTP/1.1 path limits a route to 1,024 upstream connections and waits up to 250 ms for a slot. The client recorded 7,657 HTTP 502 responses, 19,167 timeouts and 1,119 unsent requests on Shop. Ledger had zero misses through the same proxy. Traefik reached its memory limit and its remaining scheduled traffic still counts against it.
 
+## What happens when a request outlives the drain deadline?
+
+A [separate native trial](stream/native/drain/run.json) kept an HTTP/1.1 event stream open for 75 seconds. The first deployment returned an error when the 30-second drain deadline expired. New requests already reached Shop v2 through its temporary container. The stream stayed on v1 and received all [75 events in order](stream/native/drain/stream.txt.gz).
+
+After the stream closed, repeating `forj deploy` moved traffic from the temporary container to the regular Shop service. We ran `forj deploy:rollback` to restore v1. Ledger kept its original container. The client verified [180,000 scheduled requests](stream/native/drain/samples.jsonl) with zero retries, separate from the five-image comparison above.
+
+If you see `requests still active`, leave both containers running. Check the current route with `docker exec forj-ingress ingress list` on the host. Retry the same deployment after the active requests finish. [Repeat the streaming test](../../deploy/README.md#keep-a-stream-open-during-deployment).
+
 ## Reproduce the comparison
 
 Run the [deployment workload](../../deploy/README.md) or regenerate these tables from the repository root.

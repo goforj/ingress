@@ -247,6 +247,10 @@ class DeploymentTest(unittest.TestCase):
         ]
         self.assertEqual(sum(row["offered"] for row in totals), 2_711_000)
         self.assertFalse(any(row["retries"] or replay.misses(row) for row in totals))
+        stream, oom = replay.read_case(root / "stream/native", "drain")
+        self.assertFalse(oom)
+        self.assertEqual(sum(row["offered"] for row in stream), 180_000)
+        self.assertFalse(any(row["retries"] or replay.misses(row) for row in stream))
         cases = sorted((root / "initial").rglob("run.json"))
         self.assertEqual(len(cases), 12)
         for case in cases:
