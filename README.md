@@ -13,7 +13,7 @@ The [pooled Go build](#pooled-http11) served **449,360 HTTP redirects per second
   <img src="docs/images/throughput.svg" alt="Verified requests per second for GoForj, Traefik, Caddy and NGINX. The benchmark tables below give the results for all four proxies.">
 </picture>
 
-[Latency and memory](#mixed-api-and-persistent-https) · [Deploy under load](#two-apps-on-one-host) · [All ten workloads](#complete-workload-sweep) · [Reproduce the charts](#run-the-comparison)
+[Latency and memory](#mixed-api-and-persistent-https) · [Deploy under load](#two-apps-on-one-host) · [Sustained traffic](#sustained-traffic) · [All ten workloads](#complete-workload-sweep) · [Reproduce the charts](#run-the-comparison)
 
 ## Choose an image
 
@@ -336,6 +336,19 @@ Traefik reached the 256 MiB memory limit in the slow test. N/A means the proxy h
 [See latency and memory](bench/observations/forj-deploy-7cd30aa/report.md) · [Run the test](bench/deploy/README.md)
 
 <!-- benchmarks:end -->
+
+### Sustained traffic
+
+In [four hours](bench/soaks/cli-55c7aad-4h/report.md), clients verified **973,871 exchanges with zero traffic errors** through standard Go Ingress. We tested both Go images built by the CLI. Each switched backends 48 times and renewed a short-lived certificate 23 times through a private issuer.
+
+The clients sent traffic at fixed rates and skipped ticks when a reply ran late. Standard Go completed 99.946% of its schedule. The chart shows anonymous memory sampled once a minute.
+
+<picture>
+  <source media="(max-width: 600px)" srcset="bench/soaks/cli-55c7aad-4h/memory-compact.svg">
+  <img src="bench/soaks/cli-55c7aad-4h/memory.svg" alt="Memory samples for both Go builds, Traefik, Caddy and NGINX. Standard Go peaked at 11.77 MiB.">
+</picture>
+
+[See all five results](bench/soaks/cli-55c7aad-4h/report.md) · [Run the test](bench/README.md#run-a-soak-test)
 
 ### Run the comparison
 

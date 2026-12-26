@@ -172,6 +172,8 @@ Each client sends its own ID and sequence number and checks the complete reply. 
 
 ## Run a soak test
 
+The [four-hour run](soaks/cli-55c7aad-4h/report.md) used both images the [GoForj CLI](https://github.com/goforj/goforj/blob/7cd30aa9204bc2051b0910152e4859455d88992e/internal/forj/deploy_ingress_image.go) built from [`55c7aad`](https://github.com/goforj/ingress/commit/55c7aad1a7a5262a89da617bece790ca41415bf3). Across all five proxies, the clients verified 4,682,489 exchanges and reported no traffic errors. Check the schedule coverage and protocol mix before comparing totals.
+
 Use the soak test to check connections, route changes and certificate renewal under steady traffic. For maximum throughput, use [the short comparisons](#compare-a-change).
 
 On a Linux Docker host with cgroup v2, Go 1.26 or later, Python 3.10 or later and OpenSSL, run this from the repository root. The command builds both Go images and the load generator, then exercises all five images for four hours.
