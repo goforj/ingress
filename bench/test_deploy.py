@@ -256,3 +256,48 @@ class DeploymentTest(unittest.TestCase):
                 self.assertTrue(rows)
                 if oom:
                     self.assertEqual(path.parent.name, "traefik")
+
+    def test_stream_recovery(self):
+        sequence = ["shop-v1", "shop-v2", "shop-v2", "shop-v1"]
+        events = ["upgrade", "stream", "deadline", "retry", "upgraded", "rollback", "verified"]
+        self.run_info["events"] = dict.fromkeys(events, "2026-12-26T03:46:30Z")
+        sample = self.path / "stream.txt"
+        original = "".join(f"data: shop-v1 {index}\n\n" for index in range(75))
+        with patch.dict(lab.PLANS, drain=self.run_info["plan"]):
+            sample.write_text(original)
+            self.assertTrue(self.replay(sequence))
+            for text in (original[:-1], original.replace("v1 42", "v2 42"), original + original):
+                sample.write_text(text)
+                with self.assertRaisesRegex(RuntimeError, "truncated or mixed"):
+                    self.replay(sequence)
+            del self.run_info["events"]["deadline"]
+            with self.assertRaisesRegex(RuntimeError, "incomplete stream recovery"):
+                self.replay(sequence)
+
+    def test_drain_requires_its_own_native_trial(self):
+        command = [
+            "lab.py",
+            "--host",
+            "docker@lab",
+            "--image",
+            "local",
+            "--output",
+            str(self.path / "out"),
+        ]
+        for args in (
+            ["--variant", "release"],
+            ["--variant", "pooled"],
+            ["--variant", "native", "--controls"],
+            ["ramp", "--variant", "native"],
+        ):
+            error = io.StringIO()
+            with (
+                self.subTest(args=args),
+                patch.object(lab.sys, "argv", [*command, "--cases", "drain", *args]),
+                contextlib.redirect_stderr(error),
+                patch.object(lab, "execute") as execute,
+            ):
+                with self.assertRaises(SystemExit):
+                    lab.main()
+                execute.assert_not_called()
+                self.assertIn("run drain alone", error.getvalue())
