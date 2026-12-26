@@ -1,0 +1,21 @@
+// Hello echoes an identifier and payload so the client can catch stale or cross-tenant replies.
+func (c *Controller) Hello(r web.Context) error {
+	req := r.Request()
+	if strings.HasSuffix(req.URL.Path, "/slow") {
+		time.Sleep(500 * time.Millisecond)
+	}
+	const version = "APP-v1"
+	id := req.Header.Get("X-Check")
+	if id == "" {
+		return r.Text(http.StatusOK, version)
+	}
+	body := strings.Repeat("r", 1024)
+	if req.Method == http.MethodPost {
+		data, err := io.ReadAll(io.LimitReader(req.Body, 1025))
+		if err != nil || len(data) != 1024 {
+			return r.Text(http.StatusBadRequest, "invalid payload")
+		}
+		body = string(data)
+	}
+	return r.Text(http.StatusOK, version+"/"+id+"/"+body)
+}

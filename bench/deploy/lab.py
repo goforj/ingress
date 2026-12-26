@@ -1,0 +1,601 @@
+#!/usr/bin/env python3
+"""Exercise two disposable GoForj Apps on a dedicated Linux Docker daemon."""
+
+import argparse
+import contextlib
+import hashlib
+import json
+import os
+import re
+import subprocess
+import sys
+import tempfile
+import time
+import uuid
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE.parent))
+from proxies import CADDY, TRAEFIK
+
+PLANS = {
+    "smoke": "smoke:5:800:200:0,mixed:5:800:200:60",
+    "ramp": "warm:5:800:200:0,r1:20:800:200:0,r5:25:4000:1000:0,r10:25:8000:2000:0,r20:25:16000:4000:0,return:15:4000:1000:0",
+    "switch": "warm:5:800:200:0,deploy:210:3900:1000:100",
+    "pressure": "warm:5:800:200:0,baseline:20:1000:4000:0,slow:30:1000:4000:1000,pressure:30:1000:4000:3200,recovery:30:1000:4000:0",
+}
+PLANS["burst"] = PLANS["ramp"]
+APPS = ("shop", "ledger")
+ALIASES = ["--network-alias", "shop.lab.test", "--network-alias", "ledger.lab.test"]
+LIMITS = ["--cpus", "2", "--memory", "256m", "--memory-swap", "256m"]
+CONTROLS = ("traefik", "caddy")
+CA = "/data/caddy/pki/authorities/local/root.crt"
+CONTROLLER = "internal/hello/controller.go"
+
+
+def run(*args, cwd=None, **kwargs):
+    return subprocess.run(
+        args, cwd=cwd, check=True, text=True, stdout=subprocess.PIPE, **kwargs
+    ).stdout.strip()
+
+
+def docker(*args, **kwargs):
+    return run("docker", *args, **kwargs)
+
+
+def check(ok, message):
+    if not ok:
+        raise RuntimeError(message)
+
+
+def create(stack, *args):
+    container = docker("create", *args)
+    stack.callback(docker, "rm", "-fv", container)
+    return container
+
+
+def network(stack, name):
+    net = docker("network", "create", "--internal", name)
+    stack.callback(docker, "network", "rm", net)
+    return net
+
+
+def remove_app(path, project):
+    compose = path / "deploy/production/compose.yaml"
+    if not compose.exists():
+        return
+    docker("compose", "-p", project, "-f", compose, "down", "--volumes", "--remove-orphans")
+    labels = f"label=com.docker.compose.project={project}"
+    for image in set(docker("image", "ls", "-aq", "--no-trunc", "--filter", labels).splitlines()):
+        docker("image", "rm", image)
+    owned = docker("network", "ls", "-q", "--filter", f"label=dev.goforj.proxy={project}")
+    for net in owned.splitlines():
+        if docker("network", "inspect", "--format", "{{.Name}}", net) == project + "-ingress":
+            docker("network", "rm", net)
+
+
+def fixture(root, name, project):
+    path = root / name
+    run(
+        "forj",
+        "new",
+        "--name",
+        project,
+        "--module",
+        f"example.com/{project}",
+        "--path",
+        name,
+        "--components",
+        "cli,web_api,docker",
+        "--atlas",
+        "skip",
+        "--no-global",
+        "--no-interaction",
+        cwd=root,
+    )
+    controller = path / CONTROLLER
+    text = controller.read_text()
+    original = 'web.NewRoute(http.MethodGet, "/hello", c.Hello),'
+    check(original in text and "// Hello is" in text, "unexpected generated controller")
+    text = text.replace('"net/http"', '"net/http"\n"io"\n"strings"\n"time"')
+    text = text.replace(
+        original,
+        original
+        + """
+        web.NewRoute(http.MethodPost, "/hello", c.Hello),
+        web.NewRoute(http.MethodGet, "/slow", c.Hello),""",
+    )
+    handler = (HERE / "hello.go.tmpl").read_text().replace("APP-v1", name + "-v1")
+    controller.write_text(text.split("// Hello is")[0] + handler)
+    run("gofmt", "-w", controller)
+
+
+def serve(stack, root, net, image, variant):
+    issuer = create(
+        stack,
+        "--network",
+        net,
+        "--network-alias",
+        "issuer.lab.test",
+        "--cpus",
+        "0.5",
+        "--memory",
+        "128m",
+        CADDY,
+    )
+    (root / "Caddyfile").write_text("issuer.lab.test {\n tls internal\n acme_server\n}\n")
+    docker("cp", root / "Caddyfile", issuer + ":/etc/caddy/Caddyfile")
+    docker("start", issuer)
+    cert = root / "ingress/ca.pem"
+    cert.parent.mkdir()
+    for _ in range(30):
+        try:
+            docker("cp", issuer + ":" + CA, cert, stderr=subprocess.DEVNULL)
+            break
+        except subprocess.CalledProcessError:
+            time.sleep(0.2)
+    check(cert.is_file(), "issuer failed to start")
+    owner = "nginx-v1" if variant == "release" else "go-v1"
+    labels = ["--label", "dev.goforj.proxy=" + owner]
+    if variant == "pooled":
+        labels.extend(["--label", "dev.goforj.ingress.variant=pooled"])
+    edge = create(
+        stack,
+        "--name",
+        "forj-ingress",
+        *labels,
+        *LIMITS,
+        "--network",
+        net,
+        *ALIASES,
+        "-e",
+        "INGRESS_ACME_DIRECTORY=https://issuer.lab.test/acme/local/directory",
+        image,
+    )
+    docker("cp", cert.parent, edge + ":/etc/")
+    docker("start", edge)
+    return issuer, edge, cert
+
+
+def tagged(project, *filters):
+    args = ["--filter", f"label=com.docker.compose.project={project}"]
+    for item in filters:
+        args.extend(["--filter", item])
+    return docker("ps", "-aq", *args)
+
+
+def identity(project):
+    service = tagged(project, "label=com.docker.compose.oneoff=False", "health=healthy")
+    return docker("inspect", "--format", "{{.Id}} {{.State.StartedAt}} {{.RestartCount}}", service)
+
+
+def probe(issuer, name, version):
+    body = docker(
+        "exec",
+        issuer,
+        "curl",
+        "-fsS",
+        "--max-time",
+        "5",
+        "--cacert",
+        CA,
+        f"https://{name}.lab.test/api/v1/hello",
+    )
+    check(body == f"{name}-v{version}", f"wrong {name} revision")
+
+
+def switch(root, projects, issuer, driver):
+    """Exercise a live update, a failed readiness check and a rollback from broken source."""
+    shop = root / "shop"
+    file = shop / CONTROLLER
+    launcher = shop / "internal/cmd/run_cmd.go"
+    controller, original = file.read_text(), launcher.read_text()
+    ledger = identity(projects["ledger"])
+    events = {}
+
+    def mark(action):
+        events[action] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+        print(events[action], action, flush=True)
+
+    def verify(version):
+        check(
+            docker("inspect", "--format", "{{.State.Running}}", driver) == "true",
+            "traffic ended early",
+        )
+        probe(issuer, "shop", version)
+        probe(issuer, "ledger", 1)
+        check(identity(projects["ledger"]) == ledger, "Ledger changed")
+        label = "label=dev.goforj.handoff=" + projects["shop"]
+        check(not docker("ps", "-aq", "--filter", label), "handoff container remains")
+
+    def handoff(*cmd):
+        result = subprocess.run(["forj", *cmd], cwd=shop, text=True, capture_output=True, check=False)
+        check(
+            result.returncode == 0 and "Checking replacement for shop.lab.test" in result.stderr,
+            "expected a live handoff during " + cmd[0],
+        )
+
+    try:
+        verify(1)
+        file.write_text(controller.replace('"shop-v1"', '"shop-v2"'))
+        mark("upgrade")
+        handoff("deploy", "--json")
+        mark("upgraded")
+        verify(2)
+        serving = identity(projects["shop"])
+        descriptor = shop / "deploy/production/compose.yaml"
+        saved = descriptor.read_bytes()
+        check("if len(c.runtimes) == 0 {" in original, "unexpected generated launcher")
+        launcher.write_text(original.replace("if len(c.runtimes) == 0 {", "if len(c.runtimes) > 0 {"))
+        mark("reject")
+        result = subprocess.run(
+            ["forj", "deploy", "--json"], cwd=shop, text=True, capture_output=True, check=False
+        )
+        check(
+            result.returncode
+            and not result.stdout
+            and "HTTPS still points to the previous service" in result.stderr,
+            "expected startup failure before routing",
+        )
+        mark("rejected")
+        verify(2)
+        check(
+            saved == descriptor.read_bytes() and serving == identity(projects["shop"]),
+            "bad replacement activated",
+        )
+        mark("rollback")
+        handoff("deploy:rollback")
+        mark("reverted")
+        verify(1)
+        mark("verified")
+    finally:
+        file.write_text(controller)
+        launcher.write_text(original)
+    return events
+
+
+def static_proxy(stack, root, projects, engine):
+    """Give each static control its own network, certificate and the same App aliases."""
+    net = network(stack, "control-" + uuid.uuid4().hex[:12])
+    directory = root / engine
+    directory.mkdir()
+    cert = directory / "cert.pem"
+    run(
+        "openssl",
+        "req",
+        "-x509",
+        "-newkey",
+        "ec",
+        "-pkeyopt",
+        "ec_paramgen_curve:prime256v1",
+        "-nodes",
+        "-days",
+        "2",
+        "-keyout",
+        directory / "key.pem",
+        "-out",
+        cert,
+        "-subj",
+        "/CN=shop.lab.test",
+        "-addext",
+        "subjectAltName=DNS:shop.lab.test,DNS:ledger.lab.test",
+        stderr=subprocess.PIPE,
+    )
+    if engine == "caddy":
+        config = directory / "Caddyfile"
+        text = "{\n admin off\n auto_https off\n}\n"
+        for name, project in projects.items():
+            text += f"""{name}.lab.test {{
+ tls /fixture/cert.pem /fixture/key.pem
+ reverse_proxy {project}-web:3000 {{
+  transport http {{
+   compression off
+   keepalive_idle_conns_per_host 1024
+  }}
+ }}
+}}
+"""
+        command = ["--entrypoint", "caddy", CADDY, "run", "--config", "/fixture/Caddyfile"]
+    else:
+        config = directory / "routes.yml"
+        text = "tls:\n  certificates:\n    - certFile: /fixture/cert.pem\n      keyFile: /fixture/key.pem\nhttp:\n  routers:\n"
+        for name in projects:
+            text += f'    {name}: {{entryPoints: [secure], rule: "Host(`{name}.lab.test`)", service: {name}, tls: {{}}}}\n'
+        text += "  services:\n"
+        for name, project in projects.items():
+            text += (
+                f'    {name}: {{loadBalancer: {{servers: [{{url: "http://{project}-web:3000"}}]}}}}\n'
+            )
+        command = [
+            "--entrypoint",
+            "traefik",
+            TRAEFIK,
+            "--entrypoints.secure.address=:443",
+            "--serverstransport.maxidleconnsperhost=1024",
+            "--providers.file.filename=/fixture/routes.yml",
+            "--providers.file.watch=false",
+            "--global.checknewversion=false",
+            "--global.sendanonymoususage=false",
+        ]
+    config.write_text(text)
+    edge = create(stack, "--network", net, *ALIASES, *LIMITS, *command)
+    docker("cp", directory, edge + ":/fixture")
+    for project in projects.values():
+        docker("network", "connect", project + "-ingress", edge)
+    docker("start", edge)
+    probe_id = create(
+        stack,
+        "--network",
+        net,
+        "--entrypoint",
+        "sh",
+        CADDY,
+        "-ec",
+        'for app in shop ledger; do test "$(curl -fsS --retry 5 --retry-all-errors --max-time 3 --cacert /root.crt https://$app.lab.test/api/v1/hello)" = "$app-v1"; done',
+    )
+    docker("cp", cert, probe_id + ":/root.crt")
+    docker("start", "-a", probe_id)
+    check(docker("wait", probe_id) == "0", "static control did not route both Apps")
+    return net, edge, cert
+
+
+def save_samples(raw, edge, driver, dest):
+    """Retain CPU and memory observations, omitting Docker names and local IDs."""
+    samples = {"proxy": [], "client": []}
+    for row in re.findall(r"\{[^}]+\}", raw):
+        entry = json.loads(row)
+        if entry["ID"] not in (driver, edge) or not entry["CPUPerc"].endswith("%"):
+            continue
+        role = "proxy" if entry["ID"] == edge else "client"
+        samples[role].append([entry["CPUPerc"], entry["MemUsage"].split(" / ")[0]])
+    check(all(samples.values()), "no Docker resource samples")
+    dest.write_text(json.dumps(samples, separators=(",", ":")) + "\n")
+
+
+def trial(root, output, routing, projects, issuer, case):
+    net, edge, cert = routing
+    result = output / case
+    result.mkdir(parents=True)
+    with contextlib.ExitStack() as stack:
+        driver = create(
+            stack,
+            "--network",
+            net,
+            "--cpus",
+            "3",
+            "--memory",
+            "512m",
+            "--memory-swap",
+            "512m",
+            "--entrypoint",
+            "/check",
+            CADDY,
+            "-plan",
+            PLANS[case],
+            "-h2",
+            "25",
+            *(["-burst"] if case == "burst" else []),
+        )
+        docker("cp", root / "check", driver + ":/check")
+        docker("cp", cert, driver + ":/test-ca.pem")
+        docker("start", driver)
+        print("Checking", case, flush=True)
+        events = {}
+        with tempfile.TemporaryFile(mode="w+t") as stats:
+            watcher = subprocess.Popen(
+                ["docker", "stats", "--no-trunc", "--format", "{{json .}}", edge, driver],
+                stdout=stats,
+            )
+            try:
+                if case == "switch":
+                    time.sleep(7)
+                    events = switch(root, projects, issuer, driver)
+                code = docker("wait", driver, timeout=300)
+            finally:
+                watcher.terminate()
+                watcher.wait(timeout=15)
+            stats.seek(0)
+            save_samples(stats.read(), edge, driver, result / "resources.json")
+        logs = subprocess.run(["docker", "logs", driver], text=True, check=True, capture_output=True)
+        (result / "samples.jsonl").write_text(logs.stdout)
+        statuses = docker(
+            "inspect",
+            "--format",
+            "{{.State.Status}} {{.State.ExitCode}} {{.State.OOMKilled}} {{.RestartCount}}",
+            edge,
+            driver,
+        ).splitlines()
+        info = {
+            "plan": PLANS[case],
+            "start": logs.stderr.split()[3],
+            "http2": 25,
+            "states": statuses,
+            "events": events,
+        }
+        (result / "run.json").write_text(json.dumps(info, indent=2) + "\n")
+        check(code == "0", "traffic client failed")
+        return summarize(result)
+
+
+def summarize(result):
+    """Reconcile each second with the plan, including omitted and failed requests."""
+    meta = json.loads((result / "run.json").read_text())
+    check(meta["states"] == ["running 0 false 0", "exited 0 false 0"], "proxy or client failed")
+    rows = [json.loads(s) for s in (result / "samples.jsonl").read_text().splitlines()]
+    by_key = {(r["phase"], r["stream"], r["second"]): r for r in rows}
+    check(len(rows) == len(by_key), "duplicate traffic sample")
+    cursor = 0
+    passed = True
+    for part in meta["plan"].split(","):
+        phase, seconds, *rates = part.split(":")
+        end = cursor + int(seconds)
+        for name, rate in zip(("shop", "ledger", "slow"), map(int, rates), strict=True):
+            if not rate:
+                continue
+            total = by_key.pop((phase, name, -1))
+            block = [by_key.pop((phase, name, i)) for i in range(cursor, end)]
+            check(
+                all(r["offered"] == sum(r["counts"].values()) == rate for r in block),
+                "wrong request count",
+            )
+            for field in ("offered", "post", "http2", "retries"):
+                check(total[field] == sum(r[field] for r in block), f"wrong {field} total")
+            counts = {}
+            for r in block:
+                for outcome, n in r["counts"].items():
+                    counts[outcome] = counts.get(outcome, 0) + n
+            check(counts == total["counts"], "wrong outcome totals")
+            allowed = {"ledger-v1"} if name == "ledger" else {"shop-v1"}
+            if phase == "deploy" and name != "ledger":
+                allowed.add("shop-v2")
+                v1 = [r["second"] for r in block if r["counts"].get("shop-v1")]
+                v2 = [r["second"] for r in block if r["counts"].get("shop-v2")]
+                check(
+                    v1
+                    and v2
+                    and min(v1) < min(v2) < max(v2) < max(v1)
+                    and not any(min(v2) < x < max(v2) for x in v1),
+                    "wrong release order",
+                )
+                check("verified" in meta["events"], "incomplete rollback")
+            failures = {k: n for k, n in counts.items() if k not in allowed}
+            passed &= not failures
+            latency = f"{total['us'][2] / 1000:.3f} ms" if total["us"] else "n/a"
+            print(
+                f"{phase:10s} {name:6s} {total['offered']:>8,} scheduled   p99 {latency:>12}   "
+                f"{total['retries']} retries  {failures or ''}"
+            )
+        cursor = end
+    check(not by_key, "unexpected samples")
+    return passed
+
+
+def execute(args, root, stack):
+    os.environ.pop("DOCKER_CONTEXT", None)
+    os.environ.pop("FORJ_INGRESS_IMAGE", None)
+    os.environ["DOCKER_HOST"] = "ssh://" + args.host
+    device = docker("version", "--format", "{{.Server.Os}}/{{.Server.Arch}} {{.Server.Version}}")
+    arch = device.split()[0]
+    check(arch in {"linux/amd64", "linux/arm64"}, "expected a Linux Docker host")
+    check(
+        not docker("ps", "-aq", "--filter", "name=^/forj-(ingress|proxy)$"),
+        "use an isolated Docker host without forj-ingress or forj-proxy",
+    )
+    image = docker("image", "inspect", "--format", "{{.Id}}", "--", args.image)
+    variant = args.variant
+    go = docker(
+        "image", "inspect", "--format", '{{index .Config.Labels "dev.goforj.ingress"}}', image
+    )
+    check((go == "go-v1") == (variant != "release"), "wrong ingress image family")
+    args.output.mkdir(parents=True)
+    run(
+        "go",
+        "build",
+        "-trimpath",
+        "-o",
+        root / "check",
+        ".",
+        cwd=HERE,
+        env=dict(os.environ, CGO_ENABLED="0", GOOS="linux", GOARCH=arch.split("/")[1]),
+    )
+    report = {
+        "docker": device,
+        "cli": run("forj", "--version", cwd=root),
+        "variant": variant,
+        "image": image,
+        "go": run("go", "version"),
+        "source": run("git", "rev-parse", "HEAD", cwd=HERE),
+        "dirty": bool(run("git", "status", "--porcelain", cwd=HERE)),
+        "driver": hashlib.sha256((root / "check").read_bytes()).hexdigest(),
+    }
+    (args.output / "environment.json").write_text(json.dumps(report, indent=2) + "\n")
+    projects = {}
+    for name in APPS:
+        slug = name + uuid.uuid4().hex[:9]
+        project = slug + "-production"
+        label = "label=com.docker.compose.project=" + project
+        check(
+            not tagged(project)
+            and not docker("image", "ls", "-aq", "--filter", label)
+            and not docker("volume", "ls", "-q", "--filter", label)
+            and not docker("network", "ls", "-q", "--filter", label)
+            and not docker("network", "ls", "-q", "--filter", "label=dev.goforj.proxy=" + project),
+            "test project already exists",
+        )
+        fixture(root, name, slug)
+        projects[name] = project
+        stack.callback(remove_app, root / name, project)
+    net = network(stack, projects["shop"] + "-edge")
+    issuer, edge, cert = serve(stack, root, net, image, variant)
+    for name in APPS:
+        extra = ["--ingress", variant] if name == "shop" and variant != "release" else []
+        run(
+            "forj",
+            "deploy",
+            "--host",
+            args.host,
+            "--domain",
+            name + ".lab.test",
+            *extra,
+            "--no-interaction",
+            "--json",
+            cwd=root / name,
+        )
+        probe(issuer, name, 1)
+    check(docker("inspect", "--format", "{{.Id}}", "forj-ingress") == edge, "proxy was replaced")
+    if variant != "release":
+        reply = docker(
+            "exec",
+            issuer,
+            "curl",
+            "--max-time",
+            "5",
+            "-sS",
+            "--http1.1",
+            "--cacert",
+            CA,
+            "-X",
+            "REPORT",
+            "-w",
+            " %{http_code}",
+            "https://shop.lab.test/api/v1/hello",
+        )
+        check((reply == "unsupported method 405") == (variant == "pooled"), "wrong Go variant")
+    success = True
+    for case in args.cases:
+        success &= trial(root, args.output / variant, (net, edge, cert), projects, issuer, case)
+    if args.controls:
+        for engine in CONTROLS:
+            with contextlib.ExitStack() as controls:
+                routing = static_proxy(controls, root, projects, engine)
+                for case in args.cases:
+                    if case != "switch":
+                        success &= trial(root, args.output / engine, routing, projects, issuer, case)
+    return success
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--host", required=True, help="dedicated user@host with Docker and Compose")
+    parser.add_argument("--variant", required=True, choices=("release", "native", "pooled"))
+    parser.add_argument("--image", required=True, help="trusted local image on the remote daemon")
+    parser.add_argument("--output", type=Path, required=True, help="new results directory")
+    parser.add_argument("--cases", nargs="+", choices=PLANS, default=["ramp", "switch", "pressure"])
+    parser.add_argument(
+        "--controls", action="store_true", help="also run static cases on Traefik and Caddy"
+    )
+    args = parser.parse_args()
+    if args.output.exists() or len(args.cases) != len(set(args.cases)):
+        parser.error("choose a new output directory and distinct cases")
+    if args.controls and args.cases == ["switch"]:
+        parser.error("only managed GoForj images support the deployment case")
+    os.umask(0o077)
+    with (
+        tempfile.TemporaryDirectory(prefix="forj-traffic-", dir="/tmp") as tmp,
+        contextlib.ExitStack() as stack,
+    ):
+        return 0 if execute(args, Path(tmp), stack) else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,0 +1,44 @@
+# Test a deployment under load
+
+Check whether two generated GoForj Apps keep returning the right responses when one changes releases or slows down. The client runs inside Docker with a private test CA. No public DNS, public listener or application credentials are needed.
+
+## Run it
+
+Use a dedicated Linux amd64 or arm64 Docker host with Compose, available over SSH. The test reserves the name `forj-ingress` and refuses to run alongside a managed proxy. Run the commands below from the ingress repository root with Python 3.10+, Go 1.27, the Docker CLI and the [Compose preview of forj](https://github.com/goforj/goforj/pull/453) on your path. The recorded tests used [this CLI revision](https://github.com/goforj/goforj/commit/7cd30aa9204bc2051b0910152e4859455d88992e).
+
+```sh
+docker --host ssh://docker@lab build --target native -t ingress:lab-native .
+python3 -B bench/deploy/lab.py --host docker@lab --variant native \
+  --image ingress:lab-native --cases smoke --output /tmp/check-native
+```
+
+Use a new output directory for each run. Omit `--cases` for the full test. Add `--controls` to run the same static traffic against the pinned Traefik and Caddy images. This also requires OpenSSL with `req -addext` support.
+
+```sh
+python3 -B bench/deploy/lab.py --host docker@lab --variant native \
+  --image ingress:lab-native --controls --output /tmp/native-results
+```
+
+Use `--target pooled` and `--variant pooled` for the pooled Go build. For the default NGINX release, load the trusted release image on the lab daemon and pass `--variant release --image ghcr.io/goforj/ingress:v0.1.0`. Use a distinct tag for each build. The command removes its generated projects, containers, networks and volumes on exit. The supplied ingress image and the results stay available.
+
+## What the test measures
+
+Each run creates Shop and Ledger with `forj new` and deploys both through `forj deploy --host`. The generated HTTP controllers return a release identifier, a per-request identifier and 1 KiB of data. One in five fast requests posts a payload that the App must echo. One in four requests requires HTTP/2. The others require HTTP/1.1. Certificates, status, protocol and response contents must all match.
+
+| Case | Traffic |
+| --- | --- |
+| `smoke` | Ten seconds of traffic to both Apps, including the slow handler. |
+| `ramp` | 1,000, 5,000, 10,000 and 20,000 scheduled requests/sec, then back to 5,000. |
+| `switch` | 5,000 requests/sec for 210 seconds. Update Shop, reject a version that exits before readiness and run `forj deploy:rollback` with the broken source still present. Verify Shop moves from v1 to v2 and back, while Ledger keeps the same container. |
+| `pressure` | Hold fast traffic at 1,000 requests/sec to Shop and 4,000 to Ledger. Add 1,000 and then 3,200 requests/sec to a Shop handler that waits 500 ms. Remove the slow traffic and measure recovery. |
+| `burst` | Repeat the ramp with the first client's 512 in-flight limit per fast route. A full queue counts as a skip. |
+
+The proxy gets two CPUs and 256 MiB. The client gets three CPUs and 512 MiB. The Apps use the generated service defaults. Only the managed images support the CLI release switch. The two static controls use the same deployed Apps and a separate certificate.
+
+## Read the results
+
+A nonzero exit means a setup or verification failed, or at least one scheduled request failed or was skipped. Check the counts first. Overload can produce failures by design. A client timeout includes time waiting for a connection. A skip means the client never sent the request.
+
+`samples.jsonl` contains each one-second window and a row with `second: -1` for each whole phase and stream. The `us` array gives p50, p95, p99, p99.9 and maximum latency in microseconds for verified responses, measured from the scheduled arrival. The `dispatch_us` array measures the client scheduling delay. Retries count additional connections acquired for the same HTTP request. `resources.json` keeps Docker CPU and memory samples for the proxy and client. `run.json` records timing, release events and exit states.
+
+The tests use a single machine, persistent connections and generated HTTP-only Apps. Database transactions, public network latency and long-lived WebSockets need separate measurements. For a throughput comparison with fixed backends, use the [four-proxy suite](../README.md).
