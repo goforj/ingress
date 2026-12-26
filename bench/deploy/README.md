@@ -45,7 +45,9 @@ Run `--cases drain` on its own with `--variant native` and no static controls. I
 
 The first deployment must report that requests are still active. The test checks that new requests already reach Shop v2 and that the old Shop container still serves the original stream. Once all 75 events arrive in order, the test retries the deployment, checks that the temporary container has gone and runs `forj deploy:rollback`. The client must see Shop move from v1 to v2 and back while Ledger keeps its original container.
 
-To exercise the same deadline during rollback, use a CLI that supports resuming a rollback. Run this case by itself.
+### Resume an interrupted rollback
+
+[Read the results for 180,000 requests](records/a0964e09/report.md) with [the CLI at `a0964e09`](https://github.com/goforj/goforj/commit/a0964e0981bc4df4817d433f7535188d45642a45). Use that revision or a build that includes the fix. Run this case by itself.
 
 ```sh
 python3 -B bench/deploy/lab.py --host docker@lab --variant native \

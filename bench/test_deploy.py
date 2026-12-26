@@ -254,6 +254,29 @@ class DeploymentTest(unittest.TestCase):
                     report,
                 )
 
+    def test_recorded_rollback_retry(self):
+        root = Path(__file__).parent / "deploy" / "records" / "a0964e09"
+        meta = json.loads((root / "environment.json").read_text())
+        self.assertFalse(meta["dirty"])
+        self.assertIn("a0964e0981bc", meta["cli"])
+        report = (root / "report.md").read_text()
+        self.assertIn(meta["source"], report)
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertTrue(lab.summarize(root / "native" / "rollback-drain"))
+        rows, oom = replay.read_case(root / "native", "rollback-drain")
+        self.assertFalse(oom)
+        self.assertFalse(any(row["retries"] or replay.misses(row) for row in rows))
+        self.assertEqual(sum(r["offered"] for r in rows), 180_000)
+        self.assertEqual(sum(r["http2"] for r in rows), 45_000)
+        self.assertEqual(sum(r["post"] for r in rows), 36_000)
+        for row in rows:
+            if row["phase"] == "deploy":
+                total = sum(r["offered"] for r in rows if r["stream"] == row["stream"])
+                self.assertIn(
+                    f"| {row['stream'].title()} | {total:,} | 0 | 0 | {row['us'][2] / 1000:.3f} ms |",
+                    report,
+                )
+
     def test_recorded_comparison(self):
         root = Path(__file__).parent / "observations" / "forj-deploy-7cd30aa"
         runs = sorted(root.glob("run-*"))
