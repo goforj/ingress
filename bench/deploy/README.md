@@ -16,6 +16,15 @@ python3 -B bench/deploy/lab.py --host docker@lab --variant native \
   --image ingress:lab-native --cases smoke --output /tmp/check-native
 ```
 
+To exercise a fresh host, replace `--image` with `--bootstrap`. This requires the [updated CLI](https://github.com/goforj/goforj/commit/856b4f731bcf05908929f5afb96a08a96661ff65) and `--variant native`. The first deployment supplies only the host and domain for routing. It downloads the pinned source and builds the image on the host.
+
+```sh
+python3 -B bench/deploy/lab.py --host docker@lab --variant native \
+  --bootstrap --cases switch --output /tmp/check-default
+```
+
+For that first command, a [Docker adapter](bootstrap.py) checks the launch arguments and records them in `launch.json`. It substitutes the private test network, temporary volume, test issuer and lab resource limits. The adapter rejects an unexpected launch. The CLI selects the image and the lab checks its ID against the running container. This case exercises the CLI's pinned source. Use `--image` to test uncommitted proxy changes.
+
 Use a new output directory for each run. Omit `--cases` for the full test. Add `--controls` to run the same static traffic against the pinned Traefik and Caddy images. This also requires OpenSSL with `req -addext` support.
 
 ```sh

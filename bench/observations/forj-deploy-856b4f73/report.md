@@ -37,4 +37,4 @@ From the repository root, replay the samples and check the table values offline.
 python3 -B -m unittest discover -s bench -p test_deploy.py
 ```
 
-For live traffic, follow the [deployment lab instructions](../../deploy/README.md) with `--variant native --cases switch` or `--variant pooled --cases pressure`. Each folder includes the CLI, image ID, source revision and driver hash in `environment.json`. The standard lab starts the given proxy image before deploying both apps. The CLI's [bootstrap regression tests](https://github.com/goforj/goforj/blob/856b4f731bcf05908929f5afb96a08a96661ff65/internal/deploy/proxy_test.go) cover fresh and existing hosts.
+For live traffic, follow the [deployment lab instructions](../../deploy/README.md) with `--variant native --bootstrap --cases switch` or `--variant pooled --image IMAGE --cases pressure`. Each folder includes the CLI, image ID, source revision and driver hash in `environment.json`. The CLI's [bootstrap regression tests](https://github.com/goforj/goforj/blob/856b4f731bcf05908929f5afb96a08a96661ff65/internal/deploy/proxy_test.go) cover fresh and existing hosts.

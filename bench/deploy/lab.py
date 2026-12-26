@@ -18,7 +18,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent))
-from deploy import receipts
+from deploy import bootstrap, receipts
 from proxies import CADDY, TRAEFIK
 
 PLANS = {
@@ -144,6 +144,13 @@ def add_stream(controller, name):
     controller.write_text(text + "\n" + handler)
 
 
+def proxy_options(net):
+    return [
+        *LIMITS, "--network", net, *ALIASES, "-e",
+        "INGRESS_ACME_DIRECTORY=https://issuer.lab.test/acme/local/directory",
+    ]
+
+
 def serve(stack, root, net, image, variant):
     issuer = create(
         stack,
@@ -169,6 +176,8 @@ def serve(stack, root, net, image, variant):
         except subprocess.CalledProcessError:
             time.sleep(0.2)
     check(cert.is_file(), "issuer failed to start")
+    if image is None:
+        return issuer, None, cert
     owner = "nginx-v1" if variant == "release" else "go-v1"
     labels = ["--label", "dev.goforj.proxy=" + owner]
     if variant == "pooled":
@@ -178,17 +187,39 @@ def serve(stack, root, net, image, variant):
         "--name",
         "forj-ingress",
         *labels,
-        *LIMITS,
-        "--network",
-        net,
-        *ALIASES,
-        "-e",
-        "INGRESS_ACME_DIRECTORY=https://issuer.lab.test/acme/local/directory",
+        *proxy_options(net),
         image,
     )
     docker("cp", cert.parent, edge + ":/etc/")
     docker("start", edge)
     return issuer, edge, cert
+
+
+def deploy_app(host, root, name, *extra, env=None):
+    return run(
+        "forj", "deploy", "--host", host, "--domain", name + ".lab.test",
+        *extra, "--no-interaction", "--json", cwd=root / name, env=env,
+    )
+
+
+def first_deployment(stack, root, net, args):
+    """Exercise the CLI's verified native build, keeping both public ports private."""
+    env = bootstrap.environment(root, args.host, proxy_options(net))
+    folder = root / "bootstrap"
+    edge = None
+    try:
+        result = json.loads(deploy_app(args.host, root, "shop", env=env))
+    finally:
+        if (folder / "edge.id").is_file():
+            edge = (folder / "edge.id").read_text()
+            stack.callback(docker, "rm", "-fv", edge)
+    check(edge, "CLI did not create the managed proxy")
+    check(result.get("proxy") == "native", "expected the native Go default")
+    launch = (folder / "launch.json").read_text()
+    image = docker("inspect", "-f", "{{.Image}}", edge)
+    check(image == json.loads(launch)[-1], "running image differs from CLI selection")
+    (args.output / "launch.json").write_text(launch)
+    return edge, image
 
 
 def tagged(project, *filters):
@@ -700,12 +731,14 @@ def execute(args, root, stack):
         not docker("ps", "-aq", "--filter", "name=^/forj-(ingress|proxy)$"),
         "use an isolated Docker host without forj-ingress or forj-proxy",
     )
-    image = docker("image", "inspect", "--format", "{{.Id}}", "--", args.image)
+    image = None
     variant = args.variant
-    go = docker(
-        "image", "inspect", "--format", '{{index .Config.Labels "dev.goforj.ingress"}}', image
-    )
-    check((go == "go-v1") == (variant != "release"), "wrong ingress image family")
+    if not args.bootstrap:
+        image = docker("image", "inspect", "--format", "{{.Id}}", "--", args.image)
+        go = docker(
+            "image", "inspect", "--format", '{{index .Config.Labels "dev.goforj.ingress"}}', image
+        )
+        check((go == "go-v1") == (variant != "release"), "wrong ingress image family")
     args.output.mkdir(parents=True)
     run(
         "go",
@@ -727,7 +760,6 @@ def execute(args, root, stack):
         "dirty": bool(run("git", "status", "--porcelain", cwd=HERE)),
         "driver": hashlib.sha256((root / "check").read_bytes()).hexdigest(),
     }
-    (args.output / "environment.json").write_text(json.dumps(report, indent=2) + "\n")
     projects = {}
     for name in APPS:
         slug = name + uuid.uuid4().hex[:9]
@@ -747,21 +779,15 @@ def execute(args, root, stack):
         stack.callback(remove_app, root / name, project)
     net = network(stack, projects["shop"] + "-edge")
     issuer, edge, cert = serve(stack, root, net, image, variant)
-    for name in APPS:
-        extra = ["--ingress", variant] if name == "shop" and variant != "release" else []
-        run(
-            "forj",
-            "deploy",
-            "--host",
-            args.host,
-            "--domain",
-            name + ".lab.test",
-            *extra,
-            "--no-interaction",
-            "--json",
-            cwd=root / name,
-        )
-        probe(issuer, name, 1)
+    if args.bootstrap:
+        edge, report["image"] = first_deployment(stack, root, net, args)
+    else:
+        extra = ["--ingress", variant] if variant != "release" else []
+        deploy_app(args.host, root, "shop", *extra)
+    (args.output / "environment.json").write_text(json.dumps(report, indent=2) + "\n")
+    probe(issuer, "shop", 1)
+    deploy_app(args.host, root, "ledger")
+    probe(issuer, "ledger", 1)
     check(docker("inspect", "--format", "{{.Id}}", "forj-ingress") == edge, "proxy was replaced")
     if variant != "release":
         reply = docker(
@@ -801,13 +827,17 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--host", required=True, help="dedicated user@host with Docker and Compose")
     parser.add_argument("--variant", required=True, choices=("release", "native", "pooled"))
-    parser.add_argument("--image", required=True, help="trusted local image on the remote daemon")
+    source = parser.add_mutually_exclusive_group(required=True)
+    source.add_argument("--image", help="trusted local image on the remote daemon")
+    source.add_argument("--bootstrap", action="store_true", help="let forj build the default proxy")
     parser.add_argument("--output", type=Path, required=True, help="new results directory")
     parser.add_argument("--cases", nargs="+", choices=PLANS, default=["ramp", "switch", "pressure"])
     parser.add_argument(
         "--controls", action="store_true", help="also run static cases on Traefik and Caddy"
     )
     args = parser.parse_args()
+    if args.bootstrap and args.variant != "native":
+        parser.error("--bootstrap requires --variant native")
     if args.output.exists() or len(args.cases) != len(set(args.cases)):
         parser.error("choose a new output directory and distinct cases")
     drains = DRAINS.intersection(args.cases)

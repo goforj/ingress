@@ -6,9 +6,10 @@ import json
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
-from deploy import lab, receipts, replay
+from deploy import bootstrap, lab, receipts, replay
 
 
 class DeploymentTest(unittest.TestCase):
@@ -444,6 +445,84 @@ class DeploymentTest(unittest.TestCase):
         controller.write_text("handler changed")
         with self.assertRaisesRegex(RuntimeError, "missing hello route"):
             lab.add_stream(controller, "shop")
+
+    def test_default_launch_keeps_ports_private(self):
+        record = Path(__file__).parent / "observations" / "forj-deploy-856b4f73" / "default"
+        args = json.loads((record / "launch.json").read_text())
+        env = {
+            "LAB_DOCKER": "/bin/docker",
+            "LAB_HOST": "ssh://lab",
+            "LAB_OPTIONS": json.dumps(lab.proxy_options("private-network")),
+        }
+        target = ["--host", env["LAB_HOST"]]
+        with patch.object(bootstrap.subprocess, "check_output", return_value="edge\n") as execute:
+            for command in (
+                ["--host", "ssh://other", *args],
+                [*target, *args[:-1], "latest"],
+                [*target, *args[:-1], "-p", "9000:9000", args[-1]],
+                [*target, "run", "--name=forj-ingress", args[-1]],
+            ):
+                with self.subTest(args=command), self.assertRaisesRegex(RuntimeError, "unexpected"):
+                    bootstrap.launch(command, self.path, env)
+            execute.assert_not_called()
+            with contextlib.redirect_stdout(io.StringIO()):
+                bootstrap.launch([*target, *args], self.path, env)
+            create, copy, start = [call.args[0] for call in execute.call_args_list]
+            self.assertEqual(create[:4], ["/bin/docker", *target, "create"])
+            self.assertIn("private-network", create)
+            self.assertIn("/data", create)
+            self.assertNotIn("-p", create)
+            self.assertNotIn("forj-ingress-data:/data", create)
+            self.assertEqual(create[-1], args[-1])
+            self.assertEqual(copy[-1], "edge:/etc/")
+            self.assertEqual(start[-2:], ["start", "edge"])
+            self.assertEqual(json.loads((self.path / "launch.json").read_text()), args)
+        with patch.object(bootstrap.os, "execv", side_effect=SystemExit) as forward:
+            with self.assertRaises(SystemExit):
+                bootstrap.launch([*target, "build"], self.path, env)
+            forward.assert_called_once_with("/bin/docker", ["/bin/docker", *target, "build"])
+
+    def test_default_deployment_checks_selection_and_cleans_up_on_failure(self):
+        args = SimpleNamespace(host="docker@lab", output=self.path)
+        for mode in ("not-created", "error", "pooled", "wrong-image", "native"):
+            root = self.path / mode
+            root.mkdir()
+
+            def deploy(host, temp, name, *, env):
+                self.assertEqual((host, temp, name), (args.host, root, "shop"))
+                folder = root / "bootstrap"
+                if mode != "not-created":
+                    (folder / "edge.id").write_text("edge")
+                    (folder / "launch.json").write_text('["image"]')
+                if mode == "error":
+                    raise RuntimeError("failed deployment")
+                return json.dumps({"proxy": "pooled" if mode == "pooled" else "native"})
+
+            image = "other" if mode == "wrong-image" else "image"
+            with self.subTest(mode=mode), patch.object(lab, "deploy_app", deploy), patch.object(
+                lab, "docker", return_value=image
+            ) as docker:
+                with contextlib.ExitStack() as stack:
+                    if mode == "native":
+                        result = lab.first_deployment(stack, root, "network", args)
+                        self.assertEqual(result, ("edge", "image"))
+                    else:
+                        with self.assertRaises(RuntimeError):
+                            lab.first_deployment(stack, root, "network", args)
+                if mode == "not-created":
+                    docker.assert_not_called()
+                else:
+                    docker.assert_called_with("rm", "-fv", "edge")
+
+    def test_bootstrap_requires_native(self):
+        for variant in ("pooled", "release"):
+            command = [
+                "lab.py", "--host", "docker@lab", "--bootstrap", "--variant", variant,
+                "--output", str(self.path / "out"),
+            ]
+            with patch.object(lab.sys, "argv", command), contextlib.redirect_stderr(io.StringIO()):
+                with self.assertRaises(SystemExit):
+                    lab.main()
 
     def test_drain_requires_its_own_native_trial(self):
         command = [
