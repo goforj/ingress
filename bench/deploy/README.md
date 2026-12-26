@@ -48,7 +48,7 @@ The saved `stream.txt` and `run.json` record the event sequence and deployment s
 
 ## Verify writes across a schema change
 
-The recorded CLI revision uses ordinary Compose replacement when an App has a migration service. During replacement the client can receive HTTP 502 responses. The test reports every failed response, even when all writes are present after restart.
+The [original CLI](https://github.com/goforj/goforj/commit/7cd30aa9204bc2051b0910152e4859455d88992e) used ordinary Compose replacement for Apps with migrations. The [updated CLI](https://github.com/goforj/goforj/commit/995efddf0508b50e439f6a7c5812439d9de59a31) lets the original App serve traffic during a migration for a single HTTP App. The test counts every failed response, even when all writes are present after restart.
 
 Use a fresh set of Apps for each database. Shop starts with the API preset and a receipts table. Use `--cases postgres` instead of `--cases sqlite` to run with a Compose-managed PostgreSQL service. Run either case on its own, without `--controls`.
 
@@ -60,6 +60,17 @@ python3 -B bench/deploy/lab.py --host docker@lab --variant native \
 For three minutes the client sends 50 requests/sec to each App. Ten of Shop's requests each second insert a unique ID and a 1 KiB payload. The App acknowledges a write only after it commits. Ledger echoes requests and keeps its original container.
 
 During the run, Shop adds a nullable column, deploys the second handler and deploys the first handler again with the expanded schema. The test checks all 1,800 stored IDs and payloads, runs `forj --env production down` and `up` for Shop, then checks them again. Inspect `run.json` for the two receipt counts and any missing, duplicate or unexpected IDs. A failed request still counts as a failure when the write reached the database.
+
+### Retry a deployment while writes continue
+
+Use the updated CLI and standard Go Ingress for this test. Run one case at a time. Replace `sqlite-drain` with `postgres-drain` for PostgreSQL.
+
+```sh
+python3 -B bench/deploy/lab.py --host docker@lab --variant native \
+  --image ingress:lab-native --cases sqlite-drain --output /tmp/shop-sqlite-drain
+```
+
+Shop keeps a 75-second event stream open while the schema changes. The CLI must report the active replacement and explain how to retry. The test verifies all 75 events came from the original App while the new version handled fresh requests. After the stream finishes, the test retries the deploy, restores the first handler on the expanded schema and checks every receipt before and after a restart. It never rolls back the database.
 
 ## Compare all five images
 

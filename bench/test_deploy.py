@@ -278,6 +278,68 @@ class DeploymentTest(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "incomplete stream recovery"):
                 self.replay(sequence)
 
+    def test_combined_stream_needs_redeployment_and_intact_receipts(self):
+        sequence = ["shop-v1", "shop-v2", "shop-v2", "shop-v1"]
+        events = ["upgrade", "stream", "deadline", "retry", "upgraded", "redeploy", "verified"]
+        self.run_info["events"] = dict.fromkeys(events, "2026-12-26T03:46:30Z")
+        original = self.path
+        for engine in ("sqlite", "postgres"):
+            self.path = original / (engine + "-drain")
+            self.path.mkdir()
+            self.assertEqual(lab.DATABASES[self.path.name], engine)
+            self.assertEqual(lab.PLANS[self.path.name], receipts.PLAN)
+            (self.path / "stream.txt").write_text(
+                "".join(f"data: shop-v1 {i}\n\n" for i in range(75))
+            )
+            with self.assertRaisesRegex(RuntimeError, "unexpected drain workload"):
+                self.replay(sequence)
+            with self.subTest(engine=engine), patch.object(receipts, "PLAN", self.run_info["plan"]):
+                self.run_info.pop("receipts", None)
+                with self.assertRaisesRegex(RuntimeError, "missing database verification"):
+                    self.replay(sequence)
+                audit = receipts.reconcile(receipts.expected_ids())
+                self.run_info["receipts"] = {"deployed": audit, "recreated": audit}
+                self.assertTrue(self.replay(sequence))
+                self.run_info["receipts"]["recreated"] = receipts.reconcile([])
+                self.assertFalse(self.replay(sequence))
+                (self.path / "stream.txt").write_text("")
+                with self.assertRaisesRegex(RuntimeError, "truncated or mixed"):
+                    self.replay(sequence)
+
+    def test_drain_diagnostic(self):
+        project = "shop-production"
+        deadline = "requests still active on shop.lab.test"
+        destination = f"HTTPS for shop.lab.test points to {project}-handoff."
+        guidance = "Leave both containers in place and retry the same command"
+        result = lab.subprocess.CompletedProcess([], 1, "", deadline)
+        lab.check_deadline(result, project, "drain")
+        for text in (deadline, deadline + destination, deadline + guidance):
+            result.stderr = text
+            with self.assertRaisesRegex(RuntimeError, "missing active destination"):
+                lab.check_deadline(result, project, "sqlite-drain")
+        result.stderr = " ".join([deadline, destination, guidance])
+        lab.check_deadline(result, project, "postgres-drain")
+        result.returncode = 0
+        with self.assertRaisesRegex(RuntimeError, "expected the native drain"):
+            lab.check_deadline(result, project, "postgres-drain")
+
+    def test_stream_on_both_controller_templates(self):
+        controller = self.path / "controller.go"
+        for source in (
+            '"net/http"\n"time"\nweb.NewRoute(http.MethodGet, "/hello", c.Hello),',
+            (lab.HERE / "receipts.go.tmpl").read_text(),
+        ):
+            controller.write_text(source)
+            lab.add_stream(controller, "shop")
+            text = controller.read_text()
+            self.assertEqual(text.count('"time"'), 1)
+            self.assertEqual(text.count('"fmt"'), 1)
+            self.assertIn('"/stream", c.Stream', text)
+            self.assertIn('const version = "shop-v1"', text)
+        controller.write_text("handler changed")
+        with self.assertRaisesRegex(RuntimeError, "missing hello route"):
+            lab.add_stream(controller, "shop")
+
     def test_drain_requires_its_own_native_trial(self):
         command = [
             "lab.py",
@@ -294,14 +356,15 @@ class DeploymentTest(unittest.TestCase):
             ["--variant", "native", "--controls"],
             ["ramp", "--variant", "native"],
         ):
-            error = io.StringIO()
-            with (
-                self.subTest(args=args),
-                patch.object(lab.sys, "argv", [*command, "--cases", "drain", *args]),
-                contextlib.redirect_stderr(error),
-                patch.object(lab, "execute") as execute,
-            ):
-                with self.assertRaises(SystemExit):
-                    lab.main()
-                execute.assert_not_called()
-                self.assertIn("run drain alone", error.getvalue())
+            for case in ("drain", "sqlite-drain", "postgres-drain"):
+                error = io.StringIO()
+                with (
+                    self.subTest(args=args, case=case),
+                    patch.object(lab.sys, "argv", [*command, "--cases", case, *args]),
+                    contextlib.redirect_stderr(error),
+                    patch.object(lab, "execute") as execute,
+                ):
+                    with self.assertRaises(SystemExit):
+                        lab.main()
+                    execute.assert_not_called()
+                    self.assertIn(f"run {case} alone", error.getvalue())

@@ -29,7 +29,10 @@ PLANS = {
     "pressure": "warm:5:800:200:0,baseline:20:1000:4000:0,slow:30:1000:4000:1000,pressure:30:1000:4000:3200,recovery:30:1000:4000:0",
 }
 PLANS["burst"] = PLANS["ramp"]
-PLANS.update(dict.fromkeys(receipts.COMPONENTS, receipts.PLAN))
+MIGRATED_DRAINS = {name + "-drain": name for name in receipts.COMPONENTS}
+DATABASES = {name: name for name in receipts.COMPONENTS} | MIGRATED_DRAINS
+DRAINS = {"drain", *MIGRATED_DRAINS}
+PLANS.update(dict.fromkeys(DATABASES, receipts.PLAN))
 APPS = ("shop", "ledger")
 ALIASES = ["--network-alias", "shop.lab.test", "--network-alias", "ledger.lab.test"]
 LIMITS = ["--cpus", "2", "--memory", "256m", "--memory-swap", "256m"]
@@ -109,27 +112,35 @@ def fixture(root, name, project, database=None, *, stream=False):
     controller = path / CONTROLLER
     if database:
         receipts.initialize(run, path, controller, project)
-        return
-    text = controller.read_text()
-    original = 'web.NewRoute(http.MethodGet, "/hello", c.Hello),'
-    check(original in text and "// Hello is" in text, "unexpected generated controller")
-    text = text.replace('"net/http"', '"net/http"\n"io"\n"strings"\n"time"')
-    text = text.replace(
-        original,
-        original
-        + """
-        web.NewRoute(http.MethodPost, "/hello", c.Hello),
-        web.NewRoute(http.MethodGet, "/slow", c.Hello),""",
-    )
-    handler = (HERE / "hello.go.tmpl").read_text().replace("APP-v1", name + "-v1")
-    if stream:
-        text = text.replace('"net/http"', '"net/http"\n"fmt"')
+    else:
+        text = controller.read_text()
+        original = 'web.NewRoute(http.MethodGet, "/hello", c.Hello),'
+        check(original in text and "// Hello is" in text, "unexpected generated controller")
+        text = text.replace('"net/http"', '"net/http"\n"io"\n"strings"\n"time"')
         text = text.replace(
-            original, original + '\nweb.NewRoute(http.MethodGet, "/stream", c.Stream),'
+            original,
+            original
+            + """
+            web.NewRoute(http.MethodPost, "/hello", c.Hello),
+            web.NewRoute(http.MethodGet, "/slow", c.Hello),""",
         )
-        handler += "\n" + (HERE / "stream.go.tmpl").read_text().replace("APP-v1", name + "-v1")
-    controller.write_text(text.split("// Hello is")[0] + handler)
+        handler = (HERE / "hello.go.tmpl").read_text().replace("APP-v1", name + "-v1")
+        controller.write_text(text.split("// Hello is")[0] + handler)
+    if stream:
+        add_stream(controller, name)
     run("gofmt", "-w", controller)
+
+
+def add_stream(controller, name):
+    """Both the echo and receipt handlers can keep a request open across a switch."""
+    text = controller.read_text()
+    hello = 'web.NewRoute(http.MethodGet, "/hello", c.Hello),'
+    check(hello in text, "missing hello route")
+    imports = '"fmt"' if '"time"' in text else '"fmt"\n"time"'
+    text = text.replace('"net/http"', '"net/http"\n' + imports)
+    text = text.replace(hello, hello + '\nweb.NewRoute(http.MethodGet, "/stream", c.Stream),')
+    handler = (HERE / "stream.go.tmpl").read_text().replace("APP-v1", name + "-v1")
+    controller.write_text(text + "\n" + handler)
 
 
 def serve(stack, root, net, image, variant):
@@ -187,7 +198,12 @@ def tagged(project, *filters):
 
 
 def identity(project):
-    service = tagged(project, "label=com.docker.compose.oneoff=False", "health=healthy")
+    service = tagged(
+        project,
+        "label=com.docker.compose.service=app",
+        "label=com.docker.compose.oneoff=False",
+        "health=healthy",
+    )
     return docker("inspect", "--format", "{{.Id}} {{.State.StartedAt}} {{.RestartCount}}", service)
 
 
@@ -219,6 +235,22 @@ def verify_stream(result):
     check(data == expected.encode(), "truncated or mixed event stream")
 
 
+def check_deadline(attempt, project, case):
+    """The original stream benchmark predates the CLI recovery guidance."""
+    check(
+        attempt.returncode
+        and not attempt.stdout
+        and "requests still active on shop.lab.test" in attempt.stderr,
+        "expected the native drain deadline",
+    )
+    if case in MIGRATED_DRAINS:
+        check(
+            f"HTTPS for shop.lab.test points to {project}-handoff." in attempt.stderr
+            and "retry the same command" in attempt.stderr,
+            "missing active destination or safe retry guidance",
+        )
+
+
 def drain_and_retry(shop, project, issuer, result, mark):
     """Exceed the drain deadline without abandoning a streaming response or stopping the old App."""
     serving = identity(project)
@@ -248,12 +280,7 @@ def drain_and_retry(shop, project, issuer, result, mark):
             check=False,
             timeout=100,
         )
-        check(
-            attempt.returncode
-            and not attempt.stdout
-            and "requests still active on shop.lab.test" in attempt.stderr,
-            "expected the native drain deadline",
-        )
+        check_deadline(attempt, project, result.name)
         mark("deadline")
         probe(issuer, "shop", 2)
         probe(issuer, "ledger", 1)
@@ -268,7 +295,7 @@ def drain_and_retry(shop, project, issuer, result, mark):
 
 def switch(root, projects, issuer, driver, result):
     """Change Shop under traffic and verify that Ledger keeps its original instance."""
-    database = result.name in receipts.COMPONENTS
+    database = result.name in DATABASES
     shop = root / "shop"
     file = shop / CONTROLLER
     launcher = shop / "internal/cmd/run_cmd.go"
@@ -304,7 +331,7 @@ def switch(root, projects, issuer, driver, result):
             receipts.expand(run, shop)
         file.write_text(controller.replace('"shop-v1"', '"shop-v2"'))
         mark("upgrade")
-        if result.name == "drain":
+        if result.name in DRAINS:
             drain_and_retry(shop, projects["shop"], issuer, result, mark)
         elif database:
             run("forj", "deploy", "--json", cwd=shop)
@@ -515,7 +542,7 @@ def trial(root, output, routing, projects, issuer, case):
                 stdout=stats,
             )
             try:
-                if case in ("switch", "drain") or case in receipts.COMPONENTS:
+                if case in ("switch", "drain") or case in DATABASES:
                     time.sleep(7)
                     events = switch(root, projects, issuer, driver, result)
                 code = docker("wait", driver, timeout=300)
@@ -540,7 +567,7 @@ def trial(root, output, routing, projects, issuer, case):
             "states": statuses,
             "events": events,
         }
-        if case in receipts.COMPONENTS and code == "0":
+        if case in DATABASES and code == "0":
             info["receipts"] = audit_writes(root, issuer)
         (result / "run.json").write_text(json.dumps(info, indent=2) + "\n")
         check(code == "0", "traffic client failed")
@@ -561,15 +588,18 @@ def summarize(result, *, allow_oom=False):
     check(len(rows) == len(by_key), "duplicate traffic sample")
     cursor = 0
     passed = not oom
-    if result.name == "drain" or meta["plan"] == PLANS["drain"]:
-        check(meta["plan"] == PLANS["drain"], "unexpected drain workload")
+    if result.name in DRAINS or meta["plan"] == PLANS["drain"]:
+        database = result.name in MIGRATED_DRAINS
+        plan = receipts.PLAN if database else PLANS["drain"]
+        check(meta["plan"] == plan, "unexpected drain workload")
+        recovery = "redeploy" if database else "rollback"
         check(
             list(meta["events"])
-            == ["upgrade", "stream", "deadline", "retry", "upgraded", "rollback", "verified"],
+            == ["upgrade", "stream", "deadline", "retry", "upgraded", recovery, "verified"],
             "incomplete stream recovery",
         )
         verify_stream(result)
-    if result.name in receipts.COMPONENTS or meta["plan"] == receipts.PLAN:
+    if result.name in DATABASES or meta["plan"] == receipts.PLAN:
         check(meta["plan"] == receipts.PLAN and "receipts" in meta, "missing database verification")
         for when, record in meta["receipts"].items():
             print(f"{when}: {record['received']:,} of {record['expected']:,} writes recorded")
@@ -682,8 +712,8 @@ def execute(args, root, stack):
             and not docker("network", "ls", "-q", "--filter", "label=dev.goforj.proxy=" + project),
             "test project already exists",
         )
-        database = args.cases[0] if name == "shop" and args.cases[0] in receipts.COMPONENTS else None
-        fixture(root, name, slug, database, stream=name == "shop" and "drain" in args.cases)
+        database = DATABASES.get(args.cases[0]) if name == "shop" else None
+        fixture(root, name, slug, database, stream=name == "shop" and args.cases[0] in DRAINS)
         projects[name] = project
         stack.callback(remove_app, root / name, project)
     net = network(stack, projects["shop"] + "-edge")
@@ -751,12 +781,11 @@ def main():
     args = parser.parse_args()
     if args.output.exists() or len(args.cases) != len(set(args.cases)):
         parser.error("choose a new output directory and distinct cases")
-    if set(args.cases).intersection(receipts.COMPONENTS) and (len(args.cases) != 1 or args.controls):
+    drains = DRAINS.intersection(args.cases)
+    if drains and (len(args.cases) != 1 or args.controls or args.variant != "native"):
+        parser.error(f"run {min(drains)} alone with --variant native and without --controls")
+    if set(args.cases).intersection(DATABASES) and (len(args.cases) != 1 or args.controls):
         parser.error("run one database case at a time without --controls")
-    if "drain" in args.cases and (
-        args.cases != ["drain"] or args.controls or args.variant != "native"
-    ):
-        parser.error("run drain alone with --variant native and without --controls")
     if args.controls and args.cases == ["switch"]:
         parser.error("only managed GoForj images support the deployment case")
     os.umask(0o077)
