@@ -10,9 +10,25 @@ jobs:
   test:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
-      - run: go test ./... && go vet ./...
-      - run: docker build -t forj-ingress:dev . && ./smoke.sh
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Check all Go modules and replay benchmark records
+        run: ./bench/verify
+      - name: Verify the default image serves HTTPS, TCP and UDP with Go
+        run: |
+          docker build -t forj-ingress:dev .
+          test "$(docker image inspect -f '{{index .Config.Labels "dev.goforj.ingress"}}' forj-ingress:dev)" = go-v1
+          docker image save --platform linux/amd64 forj-ingress:dev > /dev/null
+          ./smoke.sh
+          ./bench/smoke-ports forj-ingress:dev
+      - name: Check a two-domain NGINX migration and rollback
+        run: |
+          docker build --target nginx -t forj-ingress:nginx .
+          ./smoke.sh forj-ingress:nginx forj-ingress:dev
+      - name: Check the opt-in pooled image
+        run: |
+          docker build --target pooled -t forj-ingress:pooled .
+          ./smoke.sh forj-ingress:pooled
+          ./bench/smoke-ports forj-ingress:pooled
   publish:
     if: startsWith(github.ref, 'refs/tags/v') && github.event_name == 'push'
     needs: test
@@ -21,20 +37,37 @@ jobs:
       contents: write
       packages: write
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
-      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f
-      - name: Publish versioned images and portable archives
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - name: Publish standard and pooled images for Linux
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          [[ "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
-          image=ghcr.io/goforj/ingress:$GITHUB_REF_NAME
+          version="$GITHUB_REF_NAME"
+          [[ "$version" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          revision=$(git rev-parse HEAD)
+          git merge-base --is-ancestor "$revision" origin/main
           echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
-          docker buildx build --platform linux/amd64,linux/arm64 -t "$image" --push .
-          for arch in amd64 arm64; do
-            docker buildx build --platform "linux/$arch" -t "$image" --output "type=docker,dest=ingress-$arch.tar" .
-            gzip -n ingress-"$arch".tar
+          mkdir dist
+          for target in native pooled; do
+            suffix=""
+            if [[ "$target" == pooled ]]; then suffix=-pooled; fi
+            image="ghcr.io/goforj/ingress:$version$suffix"
+            docker buildx build --platform linux/amd64,linux/arm64 --target "$target" \
+              --label "org.opencontainers.image.revision=$revision" \
+              --label "org.opencontainers.image.version=$version" \
+              --label "dev.goforj.ingress.build=$target" \
+              --tag "$image" --push .
+            docker buildx imagetools inspect "$image"
+            for arch in amd64 arm64; do
+              # Ship the exact images we pushed, including their versioned tags.
+              docker pull --platform "linux/$arch" "$image"
+              docker image save --platform "linux/$arch" "$image" | gzip -n > "dist/ingress$suffix-$arch.tar.gz"
+            done
           done
-          sha256sum ingress-*.tar.gz > SHA256SUMS
-          gh release create "$GITHUB_REF_NAME" --verify-tag --generate-notes ingress-*.tar.gz SHA256SUMS
+          (cd dist && sha256sum ingress-*.tar.gz > SHA256SUMS)
+          ./scripts/verify_release.py "$version" dist
+          gh release create "$version" --verify-tag --generate-notes dist/ingress-*.tar.gz dist/SHA256SUMS

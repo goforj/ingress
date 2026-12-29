@@ -1,0 +1,11 @@
+{
+  "docker": "linux/amd64 26.1.5+dfsg1",
+  "cli": "7cd30aa9204bc2051b0910152e4859455d88992e",
+  "variant": "pooled",
+  "image": "sha256:e6f3769e91c165172da1e8346abe907e2e62f52591d7cebb6214ac5d02826342",
+  "ingress_source": "55c7aad1a7a5262a89da617bece790ca41415bf3",
+  "go": "go version go1.27.0 darwin/arm64",
+  "dirty": true,
+  "driver": "26b3879d665c071442860d2a080b632c9914619a9cb58c0355c98fc56bc582f3",
+  "note": "Development run before the lab runner was committed. The client ran on Linux amd64."
+}

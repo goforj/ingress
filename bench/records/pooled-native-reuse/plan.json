@@ -1,0 +1,26 @@
+{
+  "native": true,
+  "pooled": true,
+  "profile": false,
+  "schema": 1,
+  "workload": "8b41e07e2722fc0bd1aadbbc00ce4658c22539eaaf684e440ffea8416fcda054",
+  "started": "20261225T021055.064788Z",
+  "image": "nginx:1.30.9-alpine@sha256:83cc137be6094da4a311e2882a048eb15d463ff06250f4c05dd611d27468bdce",
+  "cases": {
+    "tls": 512,
+    "api": 128,
+    "upload": 16,
+    "download": 16,
+    "events": 32,
+    "churn": 16
+  },
+  "seconds": 5,
+  "repeat": 2,
+  "commit": "b1c64564b8efe20acec24fc1420cf54f7c7ef717",
+  "dirty": true,
+  "arch": "amd64",
+  "go": "go version go1.27.0 darwin/arm64",
+  "build": "CGO_ENABLED=0 go build -trimpath",
+  "binary_sha256": "4d72f2303bc2a0ccef632896c2daa0a894d3451d9f6f6a5fdd6d0505b91f19b8",
+  "native_image": "sha256:252d84840ef7d1b1c57f0785c08a71e209a516a297c102a0d511e65b468525cb"
+}

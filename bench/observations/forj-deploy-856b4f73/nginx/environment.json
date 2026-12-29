@@ -1,0 +1,10 @@
+{
+  "docker": "linux/amd64 26.1.5+dfsg1",
+  "cli": "v0.60.1-0.20261226203942-dbe4cfb50d36 (dbe4cfb)",
+  "variant": "release",
+  "image": "sha256:b00d6dd28acc6bb72e892c4c4a44038431bd7b8ee5f2daca7d727a4824be6a0a",
+  "go": "go version go1.27.0 darwin/arm64",
+  "source": "02c5e6c916543928e8bc71a2f4e9a6889c1ce5dd",
+  "dirty": false,
+  "driver": "8159578af6e592ea42e570ce02b405b022177bba927549c0d9f61f52e4e7984c"
+}

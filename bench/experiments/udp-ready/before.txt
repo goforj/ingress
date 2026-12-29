@@ -1,0 +1,29 @@
+goos: linux
+goarch: amd64
+pkg: github.com/goforj/ingress/internal/transport
+cpu: 12th Gen Intel(R) Core(TM) i7-12700
+BenchmarkUDP/relay=false/clients=1-2         	  512800	      4476 ns/op	       0 B/op	       0 allocs/op
+BenchmarkUDP/relay=false/clients=1-2         	  528808	      4480 ns/op	       0 B/op	       0 allocs/op
+BenchmarkUDP/relay=false/clients=1-2         	  521896	      4481 ns/op	       0 B/op	       0 allocs/op
+BenchmarkUDP/relay=false/clients=4-2         	  917563	      2742 ns/op	       0 B/op	       0 allocs/op
+BenchmarkUDP/relay=false/clients=4-2         	  931666	      2728 ns/op	       0 B/op	       0 allocs/op
+BenchmarkUDP/relay=false/clients=4-2         	  896624	      2818 ns/op	       0 B/op	       0 allocs/op
+BenchmarkUDP/relay=false/clients=64-2        	 1049016	      2280 ns/op	       0 B/op	       0 allocs/op
+BenchmarkUDP/relay=false/clients=64-2        	 1000000	      2267 ns/op	       0 B/op	       0 allocs/op
+BenchmarkUDP/relay=false/clients=64-2        	 1000000	      2277 ns/op	       0 B/op	       0 allocs/op
+BenchmarkUDP/relay=false/clients=256-2       	  962685	      2216 ns/op	       0 B/op	       0 allocs/op
+BenchmarkUDP/relay=false/clients=256-2       	 1000000	      2215 ns/op	       0 B/op	       0 allocs/op
+BenchmarkUDP/relay=false/clients=256-2       	  908467	      2209 ns/op	       0 B/op	       0 allocs/op
+BenchmarkUDP/relay=true/clients=1-2          	  260557	      9071 ns/op	       0 B/op	       0 allocs/op
+BenchmarkUDP/relay=true/clients=1-2          	  263695	      9072 ns/op	       0 B/op	       0 allocs/op
+BenchmarkUDP/relay=true/clients=1-2          	  263636	      9064 ns/op	       0 B/op	       0 allocs/op
+BenchmarkUDP/relay=true/clients=4-2          	  391023	      5996 ns/op	       0 B/op	       0 allocs/op
+BenchmarkUDP/relay=true/clients=4-2          	  416844	      6277 ns/op	       0 B/op	       0 allocs/op
+BenchmarkUDP/relay=true/clients=4-2          	  325694	      6198 ns/op	       0 B/op	       0 allocs/op
+BenchmarkUDP/relay=true/clients=64-2         	  488872	      4898 ns/op	       1 B/op	       0 allocs/op
+BenchmarkUDP/relay=true/clients=64-2         	  480062	      4894 ns/op	       1 B/op	       0 allocs/op
+BenchmarkUDP/relay=true/clients=64-2         	  467466	      4830 ns/op	       2 B/op	       0 allocs/op
+BenchmarkUDP/relay=true/clients=256-2        	  517760	      4621 ns/op	       0 B/op	       0 allocs/op
+BenchmarkUDP/relay=true/clients=256-2        	  466653	      4637 ns/op	       0 B/op	       0 allocs/op
+BenchmarkUDP/relay=true/clients=256-2        	  505454	      4639 ns/op	       7 B/op	       0 allocs/op
+PASS

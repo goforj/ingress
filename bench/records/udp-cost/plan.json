@@ -1,0 +1,27 @@
+{
+  "native": true,
+  "pooled": true,
+  "profile": true,
+  "heap": false,
+  "schema": 2,
+  "controls": {
+    "traefik": "traefik:v3.8.3@sha256:1b619d8d1a5b81c0669c88bb131d09e8fbf578f5105e6d4bc516121ef7db0a09",
+    "caddy": "caddy:2.11.9-alpine@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0",
+    "nginx": "nginx:1.30.9-alpine@sha256:83cc137be6094da4a311e2882a048eb15d463ff06250f4c05dd611d27468bdce"
+  },
+  "workload": "b5bc94a62dbeab44a5846df5f32233ceff5bc12f04c518cba341690f10af8738",
+  "started": "20261225T210602.183960Z",
+  "image": "nginx:1.30.9-alpine@sha256:83cc137be6094da4a311e2882a048eb15d463ff06250f4c05dd611d27468bdce",
+  "cases": {
+    "udp": 4
+  },
+  "seconds": 12,
+  "repeat": 2,
+  "commit": "1bc39cd8a8c87efaa964a9d9d95c55a41c8b11ce",
+  "dirty": false,
+  "arch": "amd64",
+  "go": "go version go1.27.0 darwin/arm64",
+  "build": "CGO_ENABLED=0 go build -trimpath",
+  "binary_sha256": "8bab85b8eeed8651738b36600a30aaf9ffb9ea56db7d02787f1d2c66e1e9950c",
+  "native_image": "sha256:5d4b75ccb27127ab2582d99f780b43fe887d9777ba72b5f47b61ff688deb5631"
+}

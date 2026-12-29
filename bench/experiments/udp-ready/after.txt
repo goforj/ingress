@@ -1,0 +1,17 @@
+goos: linux
+goarch: amd64
+pkg: github.com/goforj/ingress/internal/transport
+cpu: 12th Gen Intel(R) Core(TM) i7-12700
+BenchmarkUDP/relay=true/clients=1-2         	  188630	     12259 ns/op	       0 B/op	       0 allocs/op
+BenchmarkUDP/relay=true/clients=1-2         	  192009	     12569 ns/op	       0 B/op	       0 allocs/op
+BenchmarkUDP/relay=true/clients=1-2         	  191110	     12773 ns/op	       0 B/op	       0 allocs/op
+BenchmarkUDP/relay=true/clients=4-2         	  382164	      5324 ns/op	       0 B/op	       0 allocs/op
+BenchmarkUDP/relay=true/clients=4-2         	  452726	      5320 ns/op	       0 B/op	       0 allocs/op
+BenchmarkUDP/relay=true/clients=4-2         	  440535	      5354 ns/op	       0 B/op	       0 allocs/op
+BenchmarkUDP/relay=true/clients=64-2        	  423660	      4834 ns/op	       0 B/op	       0 allocs/op
+BenchmarkUDP/relay=true/clients=64-2        	  427291	      4797 ns/op	       0 B/op	       0 allocs/op
+BenchmarkUDP/relay=true/clients=64-2        	  442113	      4762 ns/op	       0 B/op	       0 allocs/op
+BenchmarkUDP/relay=true/clients=256-2       	  522421	      4651 ns/op	       0 B/op	       0 allocs/op
+BenchmarkUDP/relay=true/clients=256-2       	  489378	      4684 ns/op	       0 B/op	       0 allocs/op
+BenchmarkUDP/relay=true/clients=256-2       	  512827	      4707 ns/op	       0 B/op	       0 allocs/op
+PASS

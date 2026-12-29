@@ -1,0 +1,115 @@
+--- a/pooled/native/native_pooled.go
++++ b/pooled/native/native_pooled.go
+@@ -15,0 +16 @@
++	"sync/atomic"
+@@ -32,0 +34 @@
++	c.DialTimeout = originDial(c, fasthttp.DialTimeout)
+@@ -217,0 +220,40 @@
++
++// originConn gives pending origin replies a scheduling turn before the first read.
++type originConn struct {
++	net.Conn
++	client     *fasthttp.HostClient
++	yieldAbove int
++	wrote      atomic.Bool
++}
++
++// originDial retains fasthttp's dialer while capturing the route's request count.
++func originDial(client *fasthttp.HostClient, dial fasthttp.DialFuncWithTimeout) fasthttp.DialFuncWithTimeout {
++	above := 2 * runtime.GOMAXPROCS(0)
++	return func(addr string, timeout time.Duration) (net.Conn, error) {
++		if timeout <= 0 {
++			timeout = fasthttp.DefaultDialTimeout
++		}
++		conn, err := dial(fasthttp.AddMissingPort(addr, client.IsTLS), timeout)
++		if err != nil {
++			return nil, err
++		}
++		return &originConn{Conn: conn, client: client, yieldAbove: above}, nil
++	}
++}
++
++// Write records successful output before the next origin read.
++func (c *originConn) Write(p []byte) (int, error) {
++	n, err := c.Conn.Write(p)
++	if n > 0 && err == nil {
++		c.wrote.Store(true)
++	}
++	return n, err
++}
++
++// Read yields once when several requests are active, then preserves the underlying read and deadline.
++func (c *originConn) Read(p []byte) (int, error) {
++	if len(p) > 0 && c.wrote.Swap(false) && c.client.PendingRequests() > c.yieldAbove {
++		runtime.Gosched()
++	}
++	return c.Conn.Read(p)
++}
+--- a/pooled/native/native_pooled_test.go
++++ b/pooled/native/native_pooled_test.go
+@@ -75 +75 @@
+-	p.pool.client.Dial = func(string) (net.Conn, error) { return net.Dial("tcp", addr) }
++	p.pool.client.DialTimeout = originDial(p.pool.client, func(_ string, timeout time.Duration) (net.Conn, error) { return net.DialTimeout("tcp", addr, timeout) })
+@@ -535,0 +536,62 @@
++
++// TestOriginDialErrors preserves the default and caller-provided dial timeout on failure.
++func TestOriginDialErrors(t *testing.T) {
++	for _, timeout := range []time.Duration{0, 17 * time.Millisecond} {
++		expected := timeout
++		if expected <= 0 {
++			expected = fasthttp.DefaultDialTimeout
++		}
++		dial := originDial(new(fasthttp.HostClient), func(addr string, got time.Duration) (net.Conn, error) {
++			if addr != "fixture:80" || got != expected {
++				t.Errorf("dial %q timeout=%s, want %s", addr, got, expected)
++			}
++			return nil, io.ErrClosedPipe
++		})
++		conn, err := dial("fixture", timeout)
++		if conn != nil || err != io.ErrClosedPipe {
++			t.Fatalf("dial connection=%v error=%v", conn, err)
++		}
++	}
++}
++
++// TestOriginConn preserves bytes, errors and deadlines across the scheduling hint.
++func TestOriginConn(t *testing.T) {
++	a, b := net.Pipe()
++	defer a.Close()
++	defer b.Close()
++	c := &originConn{Conn: a, client: new(fasthttp.HostClient), yieldAbove: -1}
++	c.SetDeadline(time.Now().Add(time.Second))
++	done := make(chan error, 1)
++	go func() {
++		var packet [4]byte
++		_, err := io.ReadFull(b, packet[:])
++		if err == nil {
++			_, err = b.Write(packet[:])
++		}
++		done <- err
++	}()
++	if _, err := c.Write([]byte("ping")); err != nil {
++		t.Fatal(err)
++	}
++	var packet [4]byte
++	if n, err := io.ReadFull(c, packet[:]); err != nil || n != 4 || string(packet[:]) != "ping" {
++		t.Fatalf("read %d %q error=%v", n, packet, err)
++	}
++	if err := <-done; err != nil {
++		t.Fatal(err)
++	}
++	c.SetReadDeadline(time.Now().Add(20 * time.Millisecond))
++	if _, err := c.Read(packet[:]); err == nil {
++		t.Fatal("read ignored its deadline")
++	} else if e, ok := err.(net.Error); !ok || !e.Timeout() {
++		t.Fatal(err)
++	}
++	c.SetReadDeadline(time.Time{})
++	b.Close()
++	if _, err := c.Read(packet[:]); err != io.EOF {
++		t.Fatalf("closed read: %v", err)
++	}
++	if _, err := c.Write(packet[:]); err != io.ErrClosedPipe {
++		t.Fatalf("closed write: %v", err)
++	}
++}

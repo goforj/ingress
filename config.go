@@ -15,16 +15,24 @@ func render(routes []route) ([]byte, string, error) {
 	if err != nil {
 		return nil, "", err
 	}
-	slices.SortFunc(routes, func(a, b route) int { return strings.Compare(a.Project, b.Project) })
+	slices.SortFunc(routes, func(a, b route) int {
+		if a.Project == b.Project {
+			return strings.Compare(a.Listen, b.Listen)
+		}
+		return strings.Compare(a.Project, b.Project)
+	})
 	seen := map[string]bool{}
 	for _, r := range routes {
 		if err := r.validate(); err != nil {
 			return nil, "", err
 		}
-		if seen[r.Domain] || seen[r.Project] {
+		if seen[r.key()] || (r.Listen == "" && seen[r.Project]) {
 			return nil, "", fmt.Errorf("duplicate project or domain for %s", r.Project)
 		}
-		seen[r.Domain], seen[r.Project] = true, true
+		seen[r.key()] = true
+		if r.Listen == "" {
+			seen[r.Project] = true
+		}
 	}
 	encoded, err := json.Marshal(routes)
 	if err != nil {
@@ -32,6 +40,9 @@ func render(routes []route) ([]byte, string, error) {
 	}
 	var out strings.Builder
 	fmt.Fprintf(&out, "# routes %s\n", encoded)
+	if native() {
+		return []byte(out.String()), fmt.Sprintf("%x", sha256.Sum256([]byte(out.String()))), nil
+	}
 	out.WriteString(`load_module /usr/lib/nginx/modules/ngx_http_acme_module.so;
 user nginx;
 worker_processes auto;

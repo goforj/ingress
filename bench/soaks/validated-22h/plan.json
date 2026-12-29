@@ -1,0 +1,23 @@
+{
+  "start": 1798221565,
+  "minutes": 1320,
+  "images": {
+    "native": "forj-soak-fvjvmv7x:native",
+    "pooled": "forj-soak-fvjvmv7x:pooled",
+    "nginx": "nginx:1.30.9-alpine@sha256:83cc137be6094da4a311e2882a048eb15d463ff06250f4c05dd611d27468bdce",
+    "caddy": "caddy:2.11.9-alpine@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0",
+    "traefik": "traefik:v3.8.3@sha256:1b619d8d1a5b81c0669c88bb131d09e8fbf578f5105e6d4bc516121ef7db0a09"
+  },
+  "image_ids": {
+    "native": "sha256:6bb6a3223fc5cd27885722406005f9355481806b61388fbecd408f721a66019c",
+    "pooled": "sha256:f52692abdb27dabe78ed88c94bf7f4e7255ee3981e6a94474c572852d25fcfaa",
+    "traefik": "sha256:2a571719e34b95bef2c4a449f503f73547829fbacdc9eb96f4035f18eb3f0634",
+    "caddy": "sha256:5813f7eb9b94fac4970f9f576695fe1ed1d53d41586fd3eaa350caf7c4627d9c",
+    "nginx": "sha256:4e1344beeb5325f610d40944e24a9cdfda2854969343779710cd8bfab9b5b09b"
+  },
+  "arch": "x86_64",
+  "kernel": "6.12.113+deb13-amd64",
+  "driver_sha256": "1517c6618df35d4174e2077028c27adfcf5c3fa04c60f72cb3fe59ee4d7b44ff",
+  "runner_sha256": "5605133cf621e8d3a0d6d6481ed02d3afe4dcb72c57588b6a51386b622c3a32b",
+  "docker": "26.1.5+dfsg1"
+}

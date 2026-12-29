@@ -1,0 +1,20 @@
+[
+  "run",
+  "-d",
+  "--pull=never",
+  "--name",
+  "forj-ingress",
+  "--label",
+  "dev.goforj.proxy=go-v1",
+  "--restart",
+  "unless-stopped",
+  "-p",
+  "80:80",
+  "-p",
+  "443:443",
+  "-v",
+  "forj-ingress-data:/data",
+  "--stop-timeout",
+  "35",
+  "sha256:192e09c7fd4e59aa0c7028ea128f9fff9b373b49a8b7b4fe84abbf81a634daff"
+]

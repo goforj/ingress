@@ -1,0 +1,81 @@
+package hello
+
+import (
+	"io"
+	"net/http"
+	"strings"
+
+	"MODULE/internal/resources/database"
+	"goforj.dev/web"
+)
+
+// Controller records test writes on the same connection used by the App.
+type Controller struct{ database *database.Connections }
+
+// NewController wires the normal Project database into the lab handler.
+func NewController(db *database.Connections) *Controller { return &Controller{database: db} }
+
+// Routes keeps the load client's release probe separate from the final audit.
+func (c *Controller) Routes() []web.Route {
+	return []web.Route{
+		web.NewRoute(http.MethodGet, "/hello", c.Hello),
+		web.NewRoute(http.MethodPost, "/hello", c.Hello),
+		web.NewRoute(http.MethodGet, "/receipts", c.Receipts),
+	}
+}
+
+// Hello only acknowledges a write after the database commits it.
+func (c *Controller) Hello(r web.Context) error {
+	req := r.Request()
+	id := req.Header.Get("X-Check")
+	const version = "shop-v1"
+	if id == "" {
+		return r.Text(http.StatusOK, version)
+	}
+	body := strings.Repeat("r", 1024)
+	if req.Method == http.MethodPost {
+		data, err := io.ReadAll(io.LimitReader(req.Body, 1025))
+		if err != nil || len(data) != 1024 || !strings.HasPrefix(string(data), id) {
+			return r.Text(http.StatusBadRequest, "body")
+		}
+		body = string(data)
+		db, dialect, err := c.database.DefaultSQL()
+		if err != nil {
+			return r.Text(http.StatusServiceUnavailable, "database")
+		}
+		sql := "INSERT INTO receipts (request_id, payload) VALUES (?, ?)"
+		if dialect == "postgres" {
+			sql = "INSERT INTO receipts (request_id, payload) VALUES ($1, $2)"
+		}
+		if _, err := db.ExecContext(req.Context(), sql, id, body); err != nil {
+			return r.Text(http.StatusInternalServerError, "insert")
+		}
+	}
+	return r.Text(http.StatusOK, version+"/"+id+"/"+body)
+}
+
+// Receipts verifies the full payload and includes each stored ID once for offline reconciliation.
+func (c *Controller) Receipts(r web.Context) error {
+	db, _, err := c.database.DefaultSQL()
+	if err != nil {
+		return r.Text(http.StatusServiceUnavailable, "database")
+	}
+	rows, err := db.QueryContext(r.Request().Context(), "SELECT request_id, payload FROM receipts ORDER BY request_id")
+	if err != nil {
+		return r.Text(http.StatusInternalServerError, "read")
+	}
+	defer rows.Close()
+	var contents strings.Builder
+	for rows.Next() {
+		var id, body string
+		if err := rows.Scan(&id, &body); err != nil || len(id) > 1024 || body != id+strings.Repeat("w", 1024-len(id)) {
+			return r.Text(http.StatusInternalServerError, "payload")
+		}
+		contents.WriteString(id)
+		contents.WriteByte('\n')
+	}
+	if err := rows.Err(); err != nil {
+		return r.Text(http.StatusInternalServerError, "rows")
+	}
+	return r.Text(http.StatusOK, contents.String())
+}

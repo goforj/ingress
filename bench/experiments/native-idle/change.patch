@@ -1,0 +1,36 @@
+diff --git a/native.go b/native.go
+index a02fdb5..ee78176 100644
+--- a/native.go
++++ b/native.go
+@@ -87,2 +87,3 @@ func (e *edge) publish(routes []route) error {
+-		transport.MaxIdleConnsPerHost = 128
+-		transport.MaxIdleConns = 128
++		// Reuse a bounded burst instead of redialing the origin between waves.
++		transport.MaxIdleConnsPerHost = 512
++		transport.MaxIdleConns = 512
+diff --git a/native_idle_policy_test.go b/native_idle_policy_test.go
+new file mode 100644
+index 0000000..099077d
+--- /dev/null
++++ b/native_idle_policy_test.go
+@@ -0,0 +1,20 @@
++//go:build !pooled && (linux || darwin)
++
++package main
++
++import "testing"
++
++// TestNativeOriginReuse catches pool overflow above the former 128-connection cache.
++func TestNativeOriginReuse(t *testing.T) {
++	const clients = 129
++	if !originBurstFDs(t, clients) {
++		t.Skip("native origin reuse needs a descriptor limit of at least 644")
++	}
++	t.Setenv("INGRESS_ENGINE", "go")
++	t.Setenv("INGRESS_ACME_DIRECTORY", defaultIssuer)
++	for _, result := range runOriginBursts(t, clients, 0) {
++		if result.Connections != clients {
++			t.Fatalf("opened %d origins for %d clients in round %d", result.Connections, clients, result.Round)
++		}
++	}
++}

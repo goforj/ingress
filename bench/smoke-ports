@@ -1,0 +1,50 @@
+#!/bin/sh
+# Exercise the deployable Go image with the same isolated backend and clients as the lab.
+set -eu
+image=${1:-forj-ingress:go}
+tmp=$(mktemp -d)
+net=ingress-ports-$$
+cleanup() {
+ docker rm -f "$net-proxy" "$net-backend" >/dev/null 2>&1 || true
+ docker network rm "$net" >/dev/null 2>&1 || true
+ rm -rf "$tmp"
+}
+trap cleanup EXIT
+if [ -n "${BENCH_BINARY:-}" ]; then
+ cp "$BENCH_BINARY" "$tmp/app"
+else
+ CGO_ENABLED=0 GOOS=linux go -C bench build -o "$tmp/app" .
+fi
+# The shared client loads its trust store before selecting a protocol.
+openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -keyout "$tmp/key" -out "$tmp/cert.pem" -subj /CN=fixture.test 2>/dev/null
+docker network create --internal "$net" >/dev/null
+docker run -d --name "$net-backend" --network "$net" --network-alias backend -v "$tmp/app:/app:ro" --entrypoint /app "$image" backend >/dev/null
+docker run -d --name "$net-proxy" --network "$net" --network-alias proxy "$image" >/dev/null
+manage() { docker exec "$net-proxy" ingress "$@"; }
+ready() {
+ for i in $(seq 1 20); do
+  if manage health 2>/dev/null; then return; fi
+  sleep 1
+ done
+ docker logs "$net-proxy"
+ exit 1
+}
+check() {
+ docker run --rm --network "$net" -v "$tmp/app:/app:ro" -v "$tmp/cert.pem:/lab/cert.pem:ro" --entrypoint /app "$image" client "$1" 32 1 >"$tmp/result"
+ cat "$tmp/result"
+ grep -q '"errors":0' "$tmp/result"
+ grep -Eq '"verified":[1-9]' "$tmp/result"
+}
+ready
+for proto in tcp udp; do
+ manage register --project shop --listen "$proto:9000" --upstream backend:7000
+ if manage register --project other --listen "$proto:9000" --upstream backend:7000; then exit 1; fi
+ check "$proto"
+done
+docker restart "$net-proxy" >/dev/null
+ready
+check tcp
+manage remove --project shop --listen tcp:9000
+check udp
+manage remove --project shop --listen udp:9000
+test "$(manage list)" = '[]'

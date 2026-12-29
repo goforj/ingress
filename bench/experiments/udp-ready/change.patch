@@ -1,0 +1,180 @@
+diff --git a/internal/transport/ready_linux.go b/internal/transport/ready_linux.go
+new file mode 100644
+index 0000000..832b925
+--- /dev/null
++++ b/internal/transport/ready_linux.go
+@@ -0,0 +1,154 @@
++package transport
++
++import (
++	"errors"
++	"net"
++	"net/netip"
++	"runtime"
++	"syscall"
++	"time"
++
++	"golang.org/x/sys/unix"
++)
++
++// udpPeer maps readiness to a specific association even if Linux reuses its descriptor.
++type udpPeer struct {
++	src     netip.AddrPort
++	session *session
++	raw     syscall.RawConn
++}
++
++// watchUDP assigns a token rather than exposing the socket descriptor to event consumers.
++func watchUDP(ep int, conn *net.UDPConn, token int32) (syscall.RawConn, error) {
++	raw, err := conn.SyscallConn()
++	if err != nil {
++		return nil, err
++	}
++	event := unix.EpollEvent{Events: unix.EPOLLIN, Fd: token}
++	var addErr error
++	if err := raw.Control(func(fd uintptr) {
++		addErr = unix.EpollCtl(ep, unix.EPOLL_CTL_ADD, int(fd), &event)
++	}); err != nil {
++		return nil, err
++	}
++	return raw, addErr
++}
++
++// serveReady tests one readiness loop per receive queue on the Linux lab host.
++func (r *UDP) serveReady() (bool, error) {
++	ep, err := unix.EpollCreate1(unix.EPOLL_CLOEXEC)
++	if err != nil {
++		return false, nil
++	}
++	defer unix.Close(ep)
++	front, err := watchUDP(ep, r.front, 0)
++	if err != nil {
++		return false, nil
++	}
++	peers := make(map[int32]udpPeer)
++	defer func() {
++		r.mu.Lock()
++		defer r.mu.Unlock()
++		for _, p := range peers {
++			if r.clients[p.src] == p.session {
++				delete(r.clients, p.src)
++				p.session.conn.Close()
++			}
++		}
++	}()
++	buf := make([]byte, datagramSize)
++	var seq int32
++	var events [32]unix.EpollEvent
++	var received int
++	var readErr error
++	read := func(fd uintptr) { received, readErr = unix.Read(int(fd), buf) }
++	runtime.LockOSThread()
++	defer runtime.UnlockOSThread()
++	next := time.Now()
++	for {
++		n, err := unix.EpollWait(ep, events[:], 100)
++		if err == unix.EINTR {
++			continue
++		}
++		if err != nil {
++			return true, err
++		}
++		now := time.Now()
++		if !now.Before(next) {
++			if err := front.Control(func(uintptr) {}); err != nil {
++				return true, net.ErrClosed
++			}
++			next = now.Add(100 * time.Millisecond)
++			r.mu.Lock()
++			for token, p := range peers {
++				if r.clients[p.src] != p.session {
++					delete(peers, token)
++				} else if now.Sub(p.session.last) >= idle {
++					delete(peers, token)
++					delete(r.clients, p.src)
++					p.session.conn.Close()
++				}
++			}
++			r.mu.Unlock()
++		}
++		for _, e := range events[:n] {
++			if e.Fd == 0 {
++				n, src, err := r.front.ReadFromUDPAddrPort(buf)
++				if err != nil {
++					return true, err
++				}
++				r.mu.Lock()
++				s := r.clients[src]
++				if s == nil && r.target.IsValid() && len(r.clients) < maxSessions && len(peers) < maxSessions*2 {
++					conn, err := net.DialUDP("udp4", nil, net.UDPAddrFromAddrPort(r.target))
++					if err == nil {
++						seq++
++						for seq == 0 || peers[seq].session != nil {
++							seq++
++						}
++						if raw, err := watchUDP(ep, conn, seq); err == nil {
++							s = &session{conn: conn}
++							r.clients[src] = s
++							peers[seq] = udpPeer{src, s, raw}
++						} else {
++							conn.Close()
++						}
++					}
++				}
++				if s != nil {
++					s.last = now
++				}
++				r.mu.Unlock()
++				if s != nil {
++					s.conn.Write(buf[:n])
++				}
++				continue
++			}
++			p, ok := peers[e.Fd]
++			if !ok {
++				continue
++			}
++			r.mu.Lock()
++			if r.clients[p.src] != p.session {
++				delete(peers, e.Fd)
++				r.mu.Unlock()
++				continue
++			}
++			err := p.raw.Control(read)
++			if err == nil && (errors.Is(readErr, unix.EAGAIN) || errors.Is(readErr, unix.EINTR)) {
++				r.mu.Unlock()
++				continue
++			}
++			if err == nil && readErr == nil {
++				p.session.last = now
++				_, err = r.front.WriteToUDPAddrPort(buf[:received], p.src)
++			}
++			if err != nil || readErr != nil {
++				delete(peers, e.Fd)
++				delete(r.clients, p.src)
++				p.session.conn.Close()
++			}
++			r.mu.Unlock()
++		}
++	}
++}
+diff --git a/internal/transport/ready_other.go b/internal/transport/ready_other.go
+new file mode 100644
+index 0000000..9ae2aa3
+--- /dev/null
++++ b/internal/transport/ready_other.go
+@@ -0,0 +1,6 @@
++//go:build !linux
++
++package transport
++
++// serveReady keeps other platforms on the existing portable path.
++func (r *UDP) serveReady() (bool, error) { return false, nil }
+diff --git a/internal/transport/relay.go b/internal/transport/relay.go
+index 2ca072a..804ea07 100644
+--- a/internal/transport/relay.go
++++ b/internal/transport/relay.go
+@@ -186,0 +187,3 @@ func (r *UDP) Serve() error {
++	if used, err := r.serveReady(); used {
++		return err
++	}

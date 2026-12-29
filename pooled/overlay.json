@@ -1,0 +1,6 @@
+{
+  "Replace": {
+    "native_pooled.go": "pooled/native/native_pooled.go",
+    "native_pooled_test.go": "pooled/native/native_pooled_test.go"
+  }
+}

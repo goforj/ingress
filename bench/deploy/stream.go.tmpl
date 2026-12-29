@@ -1,0 +1,21 @@
+// Stream holds a response on the old release until the CLI has exhausted its drain budget.
+func (c *Controller) Stream(r web.Context) error {
+	const version = "APP-v1"
+	w := r.ResponseWriter()
+	w.Header().Set("Content-Type", "text/event-stream")
+	control := http.NewResponseController(w)
+	for i := 0; i < 75; i++ {
+		if _, err := fmt.Fprintf(w, "data: %s %d\n\n", version, i); err != nil {
+			return err
+		}
+		if err := control.Flush(); err != nil {
+			return err
+		}
+		select {
+		case <-r.Request().Context().Done():
+			return r.Request().Context().Err()
+		case <-time.After(time.Second):
+		}
+	}
+	return nil
+}
