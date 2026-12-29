@@ -5,13 +5,25 @@
   </picture>
 </h1>
 
-**GoForj Ingress** routes HTTPS and WebSockets to apps on a shared Docker host. It renews Let's Encrypt certificates without access to the Docker socket.
+<p align="center">
+  <strong>Serve multiple apps on one IP with automatic HTTPS.</strong>
+</p>
 
-[Install v0.2.0](#serve-an-app) · [GoForj CLI](#deploy-with-goforj) · [Benchmarks](#benchmarks)
+<p align="center">
+  GoForj Ingress is a fast, standalone reverse proxy written in Go.<br>
+  It routes HTTPS and WebSockets by domain and <a href="#forward-tcp-and-udp">TCP and UDP</a> by port.<br>
+  Use it with any Docker app. No GoForj project or Docker socket required.
+</p>
 
-## Native Go
+<p align="center">
+  <a href="#serve-an-app">Docker setup</a> ·
+  <a href="#deploy-with-goforj">GoForj CLI</a> ·
+  <a href="#benchmarks">Benchmarks</a>
+</p>
 
-Ingress switches routes without a restart and forwards [TCP and UDP](#forward-tcp-and-udp). [Upgrading from NGINX?](docs/migrate-nginx.md)
+## Routing under load
+
+When you deploy a new version of `shop.example.com`, Ingress sends new requests to it while active requests finish on the old version. Other apps on the host keep serving traffic.
 
 - **Standard Go** served [1,055,000 requests](bench/observations/forj-deploy-856b4f73/report.md) with **zero misses or retries** during deployment and rollback.
 - **[Pooled Go](#pooled-http11)** handled **449,360 HTTP redirects per second** with 512 clients on two CPUs.
@@ -23,72 +35,58 @@ Ingress switches routes without a restart and forwards [TCP and UDP](#forward-tc
 
 ## Serve an app
 
-For standalone Docker, start one proxy per Linux host. Point your domain at the host and open TCP ports 80 and 443. This example assumes `shop-app` is running on port 3000. Replace `shop.example.com` with your domain.
+Point your domain at a Linux Docker host and open TCP ports 80 and 443. [Testing without public DNS?](#try-native-go)
 
-### 1. Get the image
+### Start Ingress once per host
 
-[Download the release](https://github.com/goforj/ingress/releases) on the Docker host. Docker selects the host architecture. Verify the checksum before loading the image. No registry login is required.
+Docker builds v0.2.0 from GitHub. If you [load a prebuilt image](#prebuilt-images), skip `docker build`.
 
 ```sh
-version=v0.2.0
-arch=$(docker version --format '{{.Server.Arch}}')
-archive="ingress-$arch.tar.gz"
-release="https://github.com/goforj/ingress/releases/download/$version"
-curl -fsSLO "$release/$archive" &&
-  curl -fsSL "$release/SHA256SUMS" | grep -F "  $archive" | sha256sum -c - &&
-  docker load -i "$archive"
+docker build -t forj-ingress:v0.2.0 'https://github.com/goforj/ingress.git#v0.2.0' &&
+  docker run -d --name forj-ingress --restart unless-stopped --stop-timeout 35 \
+    -p 80:80 -p 443:443 -v forj-ingress-data:/data \
+    -v /etc/forj:/etc/forj:ro forj-ingress:v0.2.0
 ```
+
+Keep `forj-ingress-data` private and backed up. It holds your routes and certificate keys. Set any [custom HTTPS policy](docs/https.md) before registering a domain.
+
+### Connect an app
+
+Replace the example network, domain and internal address with your app's values. Only Ingress needs public ports.
 
 <details>
-<summary>Build from source or try HTTPS without public DNS</summary>
+<summary>Create a private network for an existing container</summary>
 
-From the repository root, build the standard image. Use its local tag in [step 2](#2-start-the-shared-proxy).
-
-```sh
-docker build -t forj-ingress:go .
-```
-
-[Run the private HTTPS test](#try-native-go) to try certificate issuance and rotation without exposing ports.
-
-</details>
-
-### 2. Start the shared proxy
-
-```sh
-docker run -d --name forj-ingress --restart unless-stopped --stop-timeout 35 \
-  -p 80:80 -p 443:443 -v forj-ingress-data:/data \
-  -v /etc/forj:/etc/forj:ro ghcr.io/goforj/ingress:v0.2.0
-```
-
-Keep the volume private and back it up. It holds routes, ACME account state and private keys. Set any [custom HTTPS policy](docs/https.md) before registering a domain.
-
-### 3. Connect the app
-
-Use a separate network per project and a unique alias across the proxy's networks. Only the proxy needs public ports.
+If your app has no dedicated network, create one and give the running container `shop-app` the alias `shop-web`.
 
 ```sh
 docker network create shop-ingress
 docker network connect --alias shop-web shop-ingress shop-app
-docker network connect shop-ingress forj-ingress
 ```
 
-### 4. Register the hostname
+</details>
 
-Registration checks the upstream TCP connection and activates the route. By default, it requests a production certificate from Let's Encrypt and accepts the [subscriber agreement](https://letsencrypt.org/repository/).
+Registering a domain accepts the [Let's Encrypt subscriber agreement](https://letsencrypt.org/repository/). Ingress checks the app, then requests and renews its certificate.
 
 ```sh
+docker network connect shop-ingress forj-ingress
 docker exec forj-ingress ingress register --project shop \
   --domain shop.example.com --upstream shop-web:3000
 ```
 
-Issuance runs in the background. Retry `status` until it shows the domain, issuer and expiry. Then check the app's response.
+Once the certificate is ready, open `https://shop.example.com`. Repeat this step for each app with its own project, domain, network and unique upstream name.
+
+<details>
+<summary>Check the certificate and test the route</summary>
+
+Issuance runs in the background. Retry `status` until it shows the issuer and expiry, then check the app's response.
 
 ```sh
 docker exec forj-ingress ingress status --domain shop.example.com
 curl -fsS https://shop.example.com/
 ```
 
-Repeat steps 3 and 4 for each additional app with its own network, alias, project name and domain.
+</details>
 
 ## Deploy with GoForj
 
@@ -157,7 +155,7 @@ If you used an earlier Go preview, switching from `/data/go-acme` to `/data/cert
 
 | Image | Docker build | GoForj CLI | Traffic |
 |---|---|---|---|
-| [Standard Go](#1-get-the-image) | Default | Default on new hosts | HTTP, HTTPS, WebSockets, TCP, UDP |
+| [Standard Go](#start-ingress-once-per-host) | Default | Default on new hosts | HTTP, HTTPS, WebSockets, TCP, UDP |
 | [Pooled Go](#pooled-http11) | --target pooled | --ingress pooled | Same protocols, with HTTP/1.1 limits |
 | [NGINX v0.1.0](https://github.com/goforj/ingress/releases/tag/v0.1.0) | Release archive | Existing hosts | HTTP, HTTPS, WebSockets |
 
@@ -172,6 +170,24 @@ To use a trusted Go image already on a fresh host, set `FORJ_INGRESS_IMAGE` for 
 
 </details>
 
+### Prebuilt images
+
+Run this on the Docker host to download the matching [release archive](https://github.com/goforj/ingress/releases/tag/v0.2.0), verify its checksum and load the image. No registry login is required.
+
+```sh
+version=v0.2.0
+suffix=''
+arch=$(docker version --format '{{.Server.Arch}}')
+archive="ingress$suffix-$arch.tar.gz"
+release="https://github.com/goforj/ingress/releases/download/$version"
+curl -fsSLO "$release/$archive" &&
+  curl -fsSL "$release/SHA256SUMS" | grep -F "  $archive" | sha256sum -c - &&
+  docker load -i "$archive" &&
+  docker tag "ghcr.io/goforj/ingress:$version$suffix" "forj-ingress:$version$suffix"
+```
+
+Start the proxy with the [`docker run` command](#start-ingress-once-per-host).
+
 ### Pooled HTTP/1.1
 
 The pooled build reuses buffers and upstream connections. HTTP/2 and protocol upgrades use Go's standard reverse proxy. [Compare the two Go images](bench/README.md#compare-the-two-go-images).
@@ -180,7 +196,7 @@ The pooled build reuses buffers and upstream connections. HTTP/2 and protocol up
 - The listener accepts 2,048 concurrent connections. Each route can open 2,048 upstream connections. When all are busy, a request waits up to 250 ms before returning 502.
 - Earlier builds limited each route to 1,024 upstream connections. [Update the image](docs/migrate-nginx.md#update-an-existing-go-image) during maintenance to raise the limit.
 
-For a prebuilt image, use `ingress-pooled-$arch.tar.gz` in [step 1](#1-get-the-image) and `ghcr.io/goforj/ingress:v0.2.0-pooled` in [step 2](#2-start-the-shared-proxy). To build it locally, run `docker build --target pooled -t forj-ingress:pooled .`.
+Build with `--target pooled` or set `suffix='-pooled'` in the [archive download](#prebuilt-images). Use `forj-ingress:v0.2.0-pooled` as the image tag in the [startup commands](#start-ingress-once-per-host).
 
 ## Forward TCP and UDP
 
@@ -196,12 +212,12 @@ These ports bind to **all IPv4 interfaces** by default. Run `forj deploy --publi
 
 ### Give an app its own ports
 
-For standalone Docker, use a separate proxy to change ports independently of HTTPS. Start the game server on the `game` network with the alias `game-server` first.
+For standalone Docker, use a separate proxy to change ports independently of HTTPS. [Build](#start-ingress-once-per-host) or [load](#prebuilt-images) the image first. Start the game server on the `game` network with the alias `game-server`.
 
 ```sh
 docker run -d --name game-ports --network game --read-only \
   --restart unless-stopped --stop-timeout 35 \
-  -p 9000:9000/tcp -p 9000:9000/udp ghcr.io/goforj/ingress:v0.2.0 \
+  -p 9000:9000/tcp -p 9000:9000/udp forj-ingress:v0.2.0 \
   serve --project game \
   --listeners '{"tcp:9000":"game-server:7000","udp:9000":"game-server:7000"}'
 docker exec game-ports ingress health
@@ -214,16 +230,16 @@ This proxy needs no certificate or volume. It checks TCP connectivity and resolv
 <details>
 <summary>Route HTTPS, TCP and UDP through one container</summary>
 
-Publish only the ports you need. Adding ports later requires recreating the proxy. On a fresh host, replace [step 2](#2-start-the-shared-proxy) with this command.
+Publish only the ports you need. Adding ports later requires recreating the proxy. After [building the image](#start-ingress-once-per-host), use this command in place of the original `docker run`.
 
 ```sh
 docker run -d --name forj-ingress --restart unless-stopped --stop-timeout 35 \
   -v forj-ingress-data:/data -v /etc/forj:/etc/forj:ro \
   -p 80:80 -p 443:443 -p 9000:9000/tcp -p 9000:9000/udp \
-  ghcr.io/goforj/ingress:v0.2.0
+  forj-ingress:v0.2.0
 ```
 
-[Connect the app](#3-connect-the-app) with the alias `game-server`. Register each listener separately.
+[Connect the app network](#connect-an-app) and use the alias `game-server`. Register each listener separately.
 
 ```sh
 docker exec forj-ingress ingress register --project game \
@@ -259,7 +275,7 @@ Each registration replaces the previous managed set. An empty object removes tha
 
 ## Benchmarks
 
-The [throughput tests](#native-go) ran the **pooled Go build**, Traefik 3.8.3, Caddy 2.11.9 and NGINX 1.30.9 one at a time on the same Linux host. Each proxy had two CPUs and the same backend. The client checked every response.
+The [throughput tests](#routing-under-load) ran the **pooled Go build**, Traefik 3.8.3, Caddy 2.11.9 and NGINX 1.30.9 one at a time on the same Linux host. Each proxy had two CPUs and the same backend. The client checked every response.
 
 Rates, p99 latency and CPU time are medians. Peak memory is the highest sample. Each bar starts at zero and scales to the largest value in its column. [How to read the results](bench/README.md#interpret-the-numbers)
 

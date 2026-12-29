@@ -1,6 +1,6 @@
 # Configure HTTPS on the Docker host
 
-For most apps, [register the hostname](../README.md#4-register-the-hostname) and you're done. Both Go images use [CertMagic](https://github.com/caddyserver/certmagic) to obtain and renew Let's Encrypt certificates. The proxy can answer HTTP-01 on port 80 and TLS-ALPN-01 on port 443.
+For most apps, [register the hostname](../README.md#connect-an-app) and you're done. Both Go images use [CertMagic](https://github.com/caddyserver/certmagic) to obtain and renew Let's Encrypt certificates. The proxy can answer HTTP-01 on port 80 and TLS-ALPN-01 on port 443.
 
 If you need different validation or already have a certificate, configure the shared proxy once. Apps keep their usual deployment command.
 
@@ -10,7 +10,7 @@ forj deploy --host deploy@server.example.com --domain shop.example.com
 
 ## Choose how to serve a domain
 
-The Go proxy reads `/etc/forj/ingress.yml` from the Docker host. New managed proxies and the [standalone example](../README.md#2-start-the-shared-proxy) mount `/etc/forj` read-only. Keep this directory under the host operator's control. Put only ingress files there. If a domain requires a specific policy, install it before registering that domain.
+The Go proxy reads `/etc/forj/ingress.yml` from the Docker host. New managed proxies and the [standalone example](../README.md#start-ingress-once-per-host) mount `/etc/forj` read-only. Keep this directory under the host operator's control. Put only ingress files there. If a domain requires a specific policy, install it before registering that domain.
 
 This example uses Cloudflare for `example.com` and its subdomains. The more specific entry for `shop.example.com` uses a certificate you supply. Other domains keep automatic HTTPS.
 
