@@ -1,4 +1,11 @@
-<h1 id="goforj-ingress" align="center"><img src="docs/images/ingress.svg" width="100%" alt="GoForj Ingress"></h1>
+<h1 id="goforj-ingress" align="center">
+  <picture>
+    <source media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset="docs/images/ingress-compact-dark.svg">
+    <source media="(max-width: 600px)" srcset="docs/images/ingress-compact.svg">
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/ingress-dark.svg">
+    <img src="docs/images/ingress.svg" width="100%" alt="GoForj Ingress">
+  </picture>
+</h1>
 
 **GoForj Ingress** routes HTTPS and WebSockets to apps on a shared Docker host. It renews Let's Encrypt certificates without access to the Docker socket.
 

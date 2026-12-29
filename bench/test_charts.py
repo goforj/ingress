@@ -252,16 +252,23 @@ class Charts(unittest.TestCase):
             ):
                 readme.confirmations()
 
-    def test_standalone_gateway_matches_banner(self):
+    def test_banners_use_the_standalone_gateway_outlines(self):
         logo = ElementTree.parse(readme.IMAGES / "logo.svg")
-        banner = ElementTree.parse(readme.IMAGES / "ingress.svg")
-        for key in ("ingress", "wall", "front", "tip"):
-            path = f".//*[@id='{key}']"
-            with self.subTest(key=key):
-                self.assertEqual(
-                    ElementTree.tostring(logo.find(path)).strip(),
-                    ElementTree.tostring(banner.find(path)).strip(),
-                )
+        # The transit map uses the front face and arrow without the logo's depth.
+        outlines = [
+            logo.find(f".//{{*}}path[@fill='url(#{face})']").attrib["d"]
+            for face in ("front", "tip")
+        ]
+        header = readme.README.read_text().split("</h1>", 1)[0]
+        for suffix in ("", "-dark", "-compact", "-compact-dark"):
+            filename = f"ingress{suffix}.svg"
+            with self.subTest(filename=filename):
+                self.assertIn(f'"docs/images/{filename}"', header)
+                banner = ElementTree.parse(readme.IMAGES / filename)
+                gateway = banner.findall(".//*[@id='ingress']/{*}path")
+                self.assertEqual([path.attrib["d"] for path in gateway], outlines)
+                for protocol in ("HTTPS", "TCP", "UDP"):
+                    self.assertIsNotNone(banner.find(f".//*[@aria-label='{protocol}']"))
 
     def test_readme_rejects_failed_memory_runs(self):
         with (
