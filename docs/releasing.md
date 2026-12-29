@@ -43,7 +43,7 @@ Open the [tag run](https://github.com/goforj/ingress/actions/workflows/image.yml
 Download into a new directory. The checker uses Python 3.10 or later and Git. It reads the Docker metadata without loading images or changing local tags.
 
 ```sh
-git fetch origin "refs/tags/$version:refs/tags/$version"
+git fetch origin tag "$version"
 dist=$(mktemp -d)
 gh release download "$version" --repo goforj/ingress --dir "$dist"
 ./scripts/verify_release.py "$version" "$dist"
