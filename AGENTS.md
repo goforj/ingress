@@ -9,12 +9,13 @@ Run `./bench/verify` before and after a change. It runs race tests and vet for t
 | Change | Start here |
 |---|---|
 | CLI, ownership, and route updates | `main.go`, `runtime.go`, `config.go` |
-| Native TLS and request draining | `native.go`, `native_standard.go`, `pooled/native/` |
+| Host TLS policy and certificate renewal | `internal/tlspolicy/`, `certificates.go`, `docs/https.md` |
+| Native listeners and request draining | `native.go`, `native_standard.go`, `pooled/native/` |
 | Pooled HTTP/1.1 forwarding | `pooled/forward.go` |
 | TCP and UDP listeners and relays | `ports.go`, `listen_*.go`, `internal/transport/` |
 | Build targets and integration checks | `Dockerfile`, `smoke.sh`, `bench/smoke-ports`, `.github/workflows/image.yml` |
 
-The default Docker target is `native`. Use `--target pooled` for pooled HTTP/1.1 or `--target nginx` for compatibility testing. Keep the relative module replacements and `pooled.work` overlay so the standard build can stay on Go 1.25. When adding build inputs, check both `.dockerignore` and `package_native` in `bench/run`. A local Docker build can succeed even when the remote benchmark archive is missing a file.
+The default Docker target is `native`. Use `--target pooled` for pooled HTTP/1.1 or `--target nginx` for compatibility testing. All modules require Go 1.26. Keep the relative module replacements and `pooled.work` overlay so the standard build stays independent of the pooled HTTP server. When adding build inputs, check both `.dockerignore` and `package_native` in `bench/run`. A local Docker build can succeed even when the remote benchmark archive is missing a file.
 
 ## Reproduce a performance change
 

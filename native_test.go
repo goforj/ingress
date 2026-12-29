@@ -35,7 +35,7 @@ func TestNativeRouteSwap(t *testing.T) {
 		io.WriteString(w, "new")
 	}))
 	defer next.Close()
-	var e edge
+	e, _ := certificateEdge(t)
 	r := route{Project: "shop", Domain: "shop.example.com", Upstream: "shop-web:3000"}
 	publish := func(addr string) {
 		if err := e.publish([]route{r}); err != nil {
@@ -83,26 +83,23 @@ func TestNativeRouteSwap(t *testing.T) {
 	if err := e.publish([]route{}); err != nil {
 		t.Fatal(err)
 	}
-	if call().Code != 404 || e.allow(t.Context(), r.Domain) == nil {
+	if call().Code != 404 || e.registeredSite(r.Domain) != nil {
 		t.Fatal("still serving removed domain")
 	}
 }
 
 // TestNativeHosts limits redirects, forwarding and certificate requests to the active domain.
 func TestNativeHosts(t *testing.T) {
-	var e edge
+	e, _ := certificateEdge(t)
 	if err := e.publish([]route{{Project: "shop", Domain: "shop.example.com", Upstream: "shop-web:3000"}}); err != nil {
 		t.Fatal(err)
 	}
-	cfg, handler, err := e.certificates()
-	if err != nil {
-		t.Fatal(err)
-	}
+	cfg, handler := e.tlsConfig(), http.HandlerFunc(e.servePlain)
 	if _, err := cfg.GetCertificate(&tls.ClientHelloInfo{ServerName: "absent.example.com"}); err == nil {
 		t.Fatal("unregistered name accepted")
 	}
-	if err := e.allow(t.Context(), "SHOP.example.com."); err != nil {
-		t.Fatal(err)
+	if e.registeredSite("SHOP.example.com.") == nil || e.registeredSite("shop.example.com:443") != nil {
+		t.Fatal("unexpected SNI normalization")
 	}
 	for _, tc := range []struct {
 		host   string
@@ -126,7 +123,7 @@ func TestNativeHosts(t *testing.T) {
 		}
 	}
 	t.Setenv("INGRESS_ACME_DIRECTORY", "bad")
-	if _, _, err := e.certificates(); err == nil {
+	if _, err := e.newCertificates(policyPath, t.TempDir(), ""); err == nil {
 		t.Fatal("invalid issuer")
 	}
 }

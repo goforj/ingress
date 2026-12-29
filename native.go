@@ -2,11 +2,10 @@ package main
 
 import (
 	"context"
-	"crypto/tls"
-	"crypto/x509"
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net"
 	"net/http"
 	"net/http/httputil"
@@ -18,9 +17,6 @@ import (
 	"sync/atomic"
 	"syscall"
 	"time"
-
-	"golang.org/x/crypto/acme"
-	"golang.org/x/crypto/acme/autocert"
 )
 
 // native selects the Go image without changing the management command protocol.
@@ -36,9 +32,11 @@ type backend struct {
 type snapshot struct {
 	version string
 	hosts   map[string]*backend
+	sites   map[string]*siteTLS
 }
 
 type edge struct {
+	certs    *certificates
 	retiring map[string][]*backend
 	ports    ports
 	current  atomic.Pointer[snapshot]
@@ -106,11 +104,25 @@ func (e *edge) publish(routes []route) error {
 		}}
 		next.hosts[r.Domain] = proxy
 	}
+	var previous map[string]*siteTLS
+	if prev != nil {
+		previous = prev.sites
+	}
+	if e.certs != nil {
+		next.sites, err = e.certs.prepare(e.certs.policy, next.hosts, previous)
+		if err != nil {
+			return err
+		}
+	}
 	if err := e.ports.apply(listeners); err != nil {
 		return err
 	}
-	if old := e.current.Swap(next); old != nil {
-		for host, proxy := range old.hosts {
+	e.current.Store(next)
+	if e.certs != nil {
+		e.certs.activate(previous, next.sites)
+	}
+	if prev != nil {
+		for host, proxy := range prev.hosts {
 			if proxy == next.hosts[host] {
 				continue
 			}
@@ -134,14 +146,6 @@ func hostName(name string) string {
 		}
 	}
 	return strings.ToLower(strings.TrimSuffix(name, "."))
-}
-
-// allow limits certificate issuance and cached certificate use to current routes.
-func (e *edge) allow(_ context.Context, host string) error {
-	if e.current.Load().hosts[hostName(host)] == nil {
-		return errors.New("unregistered domain")
-	}
-	return nil
 }
 
 // ServeHTTP checks every request, including requests on connections opened before a reload.
@@ -246,46 +250,21 @@ func (e *edge) control(w http.ResponseWriter, r *http.Request) {
 	io.WriteString(w, e.current.Load().version)
 }
 
-// certificates uses a separate cache for each issuer and checks ownership before every handshake.
-func (e *edge) certificates() (*tls.Config, http.Handler, error) {
-	directory, err := issuer()
-	if err != nil {
-		return nil, nil, err
-	}
-	client := &acme.Client{DirectoryURL: directory}
-	if pem, err := os.ReadFile("/etc/ingress/ca.pem"); err == nil {
-		roots := x509.NewCertPool()
-		if !roots.AppendCertsFromPEM(pem) {
-			return nil, nil, errors.New("invalid private CA")
-		}
-		client.HTTPClient = &http.Client{Transport: &http.Transport{TLSClientConfig: &tls.Config{RootCAs: roots}}, Timeout: 30 * time.Second}
-	} else if !os.IsNotExist(err) {
-		return nil, nil, err
-	}
-	manager := &autocert.Manager{Client: client, Prompt: autocert.AcceptTOS, Cache: autocert.DirCache("/data/go-acme/" + url.PathEscape(directory)), HostPolicy: e.allow}
-	cfg := manager.TLSConfig()
-	cfg.GetCertificate = func(hello *tls.ClientHelloInfo) (*tls.Certificate, error) {
-		if err := e.allow(hello.Context(), hello.ServerName); err != nil {
-			return nil, err
-		}
-		return manager.GetCertificate(hello)
-	}
-	return cfg, manager.HTTPHandler(e), nil
-}
-
 // serveNative keeps certificate renewal independent of route changes.
 func serveNative(routes []route) error {
 	e := new(edge)
-	if err := e.publish(routes); err != nil {
-		return err
-	}
-	cfg, plain, err := e.certificates()
+	certs, err := e.newCertificates(policyPath, "/data", "/etc/ingress/ca.pem")
 	if err != nil {
 		return err
 	}
+	e.certs = certs
+	defer certs.cache.Stop()
+	if err := e.publish(routes); err != nil {
+		return err
+	}
 	servers := []*http.Server{
-		{Addr: ":80", Handler: plain},
-		{Addr: ":443", Handler: e, TLSConfig: cfg},
+		{Addr: ":80", Handler: http.HandlerFunc(e.servePlain)},
+		{Addr: ":443", Handler: e, TLSConfig: e.tlsConfig()},
 		{Addr: "127.0.0.1:18081", Handler: http.HandlerFunc(e.control)},
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT, syscall.SIGQUIT)
@@ -296,33 +275,64 @@ func serveNative(routes []route) error {
 // runServers stops accepting traffic on every listener before waiting for active requests.
 func (e *edge) runServers(ctx context.Context, servers []*http.Server) error {
 	type service struct {
-		start func() error
-		stop  func(context.Context) error
+		listener net.Listener
+		start    func(net.Listener) error
+		stop     func(context.Context) error
 	}
 	services := make([]service, 0, len(servers))
 	for _, s := range servers {
 		s.ReadHeaderTimeout = 10 * time.Second
 		s.IdleTimeout = time.Minute
-		svc := service{s.ListenAndServe, s.Shutdown}
+		network := "tcp"
+		svc := service{start: s.Serve, stop: s.Shutdown}
+		var err error
 		if s.Addr == ":80" {
+			network = redirectNetwork
 			svc.start, svc.stop = e.redirectService(s)
 		} else if s.TLSConfig != nil {
-			start, stop, err := e.tlsService(s)
+			svc.start, svc.stop, err = e.tlsService(s)
 			if err != nil {
+				e.drain(ctx)
 				return err
 			}
-			svc = service{start, stop}
 		}
+		svc.listener, err = net.Listen(network, s.Addr)
+		if err != nil {
+			e.drain(ctx)
+			return err
+		}
+		defer svc.listener.Close()
 		services = append(services, svc)
+	}
+	var reload chan os.Signal
+	if e.certs != nil {
+		// Reserve both public ports before CertMagic tries to start its own challenge listeners.
+		reload = make(chan os.Signal, 1)
+		signal.Notify(reload, syscall.SIGHUP)
+		defer signal.Stop(reload)
+		e.certs.jobs = make(map[string]context.CancelFunc)
+		e.certs.activate(nil, e.current.Load().sites)
+		defer func() { e.certs.activate(e.current.Load().sites, nil) }()
 	}
 	failures := make(chan error, len(services))
 	for _, svc := range services {
-		go func() { failures <- svc.start() }()
+		go func() { failures <- svc.start(svc.listener) }()
 	}
 	var failure error
-	select {
-	case failure = <-failures:
-	case <-ctx.Done():
+running:
+	for {
+		select {
+		case failure = <-failures:
+			break running
+		case <-ctx.Done():
+			break running
+		case <-reload:
+			if err := e.reloadTLS(policyPath); err != nil {
+				log.Printf("TLS configuration rejected: %v", err)
+			} else {
+				log.Print("TLS configuration reloaded")
+			}
+		}
 	}
 	drain, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()

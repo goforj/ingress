@@ -13,6 +13,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/goforj/ingress/internal/tlspolicy"
 )
 
 const configPath = "/data/nginx.conf"
@@ -27,21 +29,12 @@ type route struct {
 	Managed  bool   `json:"managed,omitempty"`
 }
 
-var label = regexp.MustCompile("^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$")
 var name = regexp.MustCompile("^[a-z0-9][a-z0-9_-]{0,127}$")
 var issuerURL = regexp.MustCompile("^https://[A-Za-z0-9.-]+(:[0-9]+)?/[A-Za-z0-9._/-]+$")
 
-// domain rejects ambiguous hostnames before they reach the NGINX configuration.
+// domain requires a multi-label name and uses the same DNS boundaries as certificate selection.
 func domain(s string) bool {
-	if len(s) > 253 || !strings.Contains(s, ".") || net.ParseIP(s) != nil {
-		return false
-	}
-	for _, part := range strings.Split(s, ".") {
-		if !label.MatchString(part) {
-			return false
-		}
-	}
-	return true
+	return strings.Contains(s, ".") && tlspolicy.ValidHostname(s)
 }
 
 // validateKey applies the same ownership checks to registration and removal.

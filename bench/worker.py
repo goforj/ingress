@@ -69,7 +69,7 @@ def container(network, role, image, *args, profile=False):
     if profile:
         cmd += ["-v", f"{Path.cwd()}/measure:/measure", "-e", "INGRESS_PROFILE=1"]
     if args == ("native",):
-        cmd += ["-v", f"{Path.cwd()}/data:/data", network]
+        cmd += ["-v", f"{Path.cwd()}/policy:/etc/forj:ro", network]
     elif args and args[0] in ("caddy", "traefik"):
         filename, config, command = control(*args)
         Path(filename).write_text(config)
@@ -270,12 +270,11 @@ def main():
     docker("network", "create", "--internal", network)
     try:
         if plan.get("native"):
-            cache = Path(
-                "data/go-acme/https:%2F%2Facme-v02.api.letsencrypt.org%2Fdirectory"
-            )
-            cache.mkdir(parents=True)
-            (cache / "fixture.test").write_bytes(
-                Path("cert/key.pem").read_bytes() + Path("cert/cert.pem").read_bytes()
+            policy = Path("policy")
+            policy.mkdir(mode=0o700)
+            (policy / "ingress.yml").write_text(
+                "tls:\n  zones:\n    fixture.test:\n"
+                "      certificate: /cert/cert.pem\n      key: /cert/key.pem\n"
             )
             with open("native.tar", "rb") as archive:
                 sp.run(

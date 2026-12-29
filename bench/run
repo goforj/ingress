@@ -96,6 +96,7 @@ def package_native(folder, profile=False, heap=False):
             "go.sum",
             "*.go",
             "internal/transport/*.go",
+            "internal/tlspolicy/*.go",
             "pooled.work*",
             "pooled/go.mod",
             "pooled/go.sum",

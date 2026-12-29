@@ -21,7 +21,6 @@ import (
 
 	"github.com/goforj/ingress/pooled"
 	"github.com/valyala/fasthttp"
-	"golang.org/x/crypto/acme/autocert"
 	"golang.org/x/net/websocket"
 )
 
@@ -343,10 +342,7 @@ func TestPooledRedirects(t *testing.T) {
 	if err := e.publish([]route{{Project: "app", Domain: "example.com", Upstream: "web:3000"}}); err != nil {
 		t.Fatal(err)
 	}
-	_, plain, err := e.certificates()
-	if err != nil {
-		t.Fatal(err)
-	}
+	plain := http.HandlerFunc(e.servePlain)
 	handler := e.redirectHandler(plain)
 	check := func(host, method, path string) {
 		t.Helper()
@@ -557,17 +553,13 @@ func checkRedirectSequence(t *testing.T, client net.Conn, pipeline bool) {
 
 // TestPooledHTTPChallenge preserves HTTP-01 cache responses and ownership across a live route reload.
 func TestPooledHTTPChallenge(t *testing.T) {
-	e := new(edge)
+	e, _ := certificateEdge(t)
+	e.certs.storage = challengeStorage{e.certs.storage}
 	routes := []route{{Project: "app", Domain: "example.com", Upstream: "app:3000"}}
 	if err := e.publish(routes); err != nil {
 		t.Fatal(err)
 	}
-	cache := autocert.DirCache(t.TempDir())
-	if err := cache.Put(context.Background(), "test-token+http-01", []byte("test-key-authorization")); err != nil {
-		t.Fatal(err)
-	}
-	manager := &autocert.Manager{Cache: cache, HostPolicy: e.allow}
-	f := e.redirectServer(&http.Server{Handler: manager.HTTPHandler(e), ReadHeaderTimeout: time.Second})
+	f := e.redirectServer(&http.Server{Handler: http.HandlerFunc(e.servePlain), ReadHeaderTimeout: time.Second})
 	l, err := net.Listen("tcp4", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -626,5 +618,5 @@ func TestPooledHTTPChallenge(t *testing.T) {
 	if err := e.publish(nil); err != nil {
 		t.Fatal(err)
 	}
-	request("/.well-known/acme-challenge/test-token", 403, "unregistered domain\n")
+	request("/.well-known/acme-challenge/test-token", 404, "404 page not found\n")
 }

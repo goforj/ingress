@@ -3,6 +3,8 @@
 !*.go
 !go.sum
 !internal/
+!internal/tlspolicy/
+!internal/tlspolicy/*.go
 !internal/transport/
 !internal/transport/*.go
 !pooled.work

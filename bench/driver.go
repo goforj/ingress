@@ -211,8 +211,6 @@ func runClient() {
 	ip := ips[0].String()
 	httpPort, tlsPort := ":8080", ":8443"
 	if native {
-		// Offer TLS 1.2 suites so autocert recognizes ECDSA support. Require TLS 1.3 below.
-		conf.MinVersion = tls.VersionTLS12
 		httpPort, tlsPort = ":80", ":443"
 		if mode == "http" {
 			mode = "redirect"

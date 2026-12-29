@@ -21,6 +21,8 @@ import (
 	"golang.org/x/net/http2"
 )
 
+const redirectNetwork = "tcp4"
+
 type routePool struct {
 	client  *fasthttp.HostClient
 	release func()
@@ -91,16 +93,12 @@ func (e *edge) startPooled(s *http.Server) (*fasthttp.Server, error) {
 }
 
 // tlsService drains multiplexed connections and the HTTP/1.1 listener on the same deadline.
-func (e *edge) tlsService(s *http.Server) (func() error, func(context.Context) error, error) {
+func (e *edge) tlsService(s *http.Server) (func(net.Listener) error, func(context.Context) error, error) {
 	f, err := e.startPooled(s)
 	if err != nil {
 		return nil, nil, err
 	}
-	start := func() error {
-		l, err := net.Listen("tcp", s.Addr)
-		if err != nil {
-			return err
-		}
+	start := func(l net.Listener) error {
 		return f.Serve(tls.NewListener(l, f.TLSConfig))
 	}
 	stop := func(ctx context.Context) error {
@@ -110,13 +108,9 @@ func (e *edge) tlsService(s *http.Server) (func() error, func(context.Context) e
 }
 
 // redirectService keeps the management listener separate from the pooled public listener.
-func (e *edge) redirectService(s *http.Server) (func() error, func(context.Context) error) {
+func (e *edge) redirectService(s *http.Server) (func(net.Listener) error, func(context.Context) error) {
 	f := e.redirectServer(s)
-	start := func() error {
-		l, err := net.Listen("tcp4", s.Addr)
-		if err != nil {
-			return err
-		}
+	start := func(l net.Listener) error {
 		return pooled.ServeRedirects(f, l, e.tryRedirect)
 	}
 	return start, f.ShutdownWithContext

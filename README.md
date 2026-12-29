@@ -2,7 +2,7 @@
 
 **GoForj Ingress** routes HTTPS and WebSocket traffic to apps that share a Docker host. Connect the proxy to each app's private network and register a hostname. Ingress issues and renews certificates without access to the Docker socket. Your apps can use any framework.
 
-[Serve an app](#serve-an-app) · [Manage routes](#manage-routes) · [Try native Go](#try-native-go) · [TCP and UDP](#forward-tcp-and-udp) · [Benchmarks](#benchmarks)
+[Serve an app](#serve-an-app) · [Manage routes](#manage-routes) · [HTTPS options](docs/https.md) · [Try native Go](#try-native-go) · [TCP and UDP](#forward-tcp-and-udp) · [Benchmarks](#benchmarks)
 
 ## Native Go preview
 
@@ -63,6 +63,7 @@ Run this once per host. The volume holds route configuration, ACME account state
 ```sh
 docker run -d --name forj-ingress --restart unless-stopped --stop-timeout 35 \
   -p 80:80 -p 443:443 -v forj-ingress-data:/data \
+  -v /etc/forj:/etc/forj:ro \
   forj-ingress:go
 ```
 
@@ -85,7 +86,7 @@ docker exec forj-ingress ingress register --project shop \
   --domain shop.example.com --upstream shop-web:3000
 ```
 
-The first TLS connection starts certificate issuance on Go. Retry `status` until it prints the domain, issuer, and expiry. Then check that the public URL returns the response you expect from the app.
+The Go proxy starts certificate issuance in the background when you register the hostname. Retry `status` until it prints the domain, issuer, and expiry. Then check that the public URL returns the response you expect from the app.
 
 ```sh
 docker exec forj-ingress ingress status --domain shop.example.com
@@ -125,7 +126,13 @@ docker exec forj-ingress ingress list
 
 Disconnect the proxy from a project's network only after removing all its routes. If you recreate the proxy, reuse the data volume and reconnect each network.
 
-Ingress expects direct client connections. It replaces incoming forwarding headers with the peer address and request details. Docker's embedded DNS resolves the upstream aliases. For a private ACME server, set `INGRESS_ACME_DIRECTORY` to its HTTPS directory URL and mount its trusted root at `/etc/ingress/ca.pem`.
+Ingress expects direct client connections. It replaces incoming forwarding headers with the peer address and request details. Docker's embedded DNS resolves the upstream aliases.
+
+### HTTPS on the host
+
+Both Go images use [CertMagic](https://github.com/caddyserver/certmagic) to obtain and renew Let's Encrypt certificates. The default needs no configuration file. To use Cloudflare DNS validation, select a challenge type or supply a certificate, see [Configure HTTPS on the Docker host](docs/https.md). Every app keeps the same registration command.
+
+**Upgrading an earlier Go preview?** CertMagic stores keys and certificates under `/data/certmagic`. The first switch from `/data/go-acme` needs new orders. [Plan the cutover](docs/migrate-nginx.md#update-an-existing-go-image) before replacing your proxy.
 
 ## Try native Go
 
@@ -138,13 +145,13 @@ docker build --target pooled -t forj-ingress:pooled .
 
 For standalone Docker on a fresh host, replace the image in [step 2](#2-start-the-shared-proxy) with your chosen tag. For raw ports, use the [TCP and UDP example](#forward-tcp-and-udp) instead.
 
-Both Go images start ACME issuance on the first TLS handshake for a registered name. The first connection may need a retry. Certificates live under `/data/go-acme`. Active requests finish on their original upstream after a route change. Run `docker exec forj-ingress ingress drain --domain shop.example.com` to wait up to 30 seconds for the previous upstream's requests to finish. Shutdown allows 30 seconds for HTTP requests. WebSockets must reconnect after a restart.
+Active requests finish on their original upstream after a route change. Run `docker exec forj-ingress ingress drain --domain shop.example.com` to wait up to 30 seconds for the previous upstream's requests to finish. Shutdown allows 30 seconds for HTTP requests. WebSockets must reconnect after a restart.
 
 ### Pooled HTTP/1.1
 
 The pooled image reuses buffers and upstream connections. It accepts GET, HEAD, POST, PUT, PATCH, DELETE, and OPTIONS on the pooled path. Other HTTP/1.1 methods receive 405. The listener accepts up to 2,048 concurrent connections. A route can open up to 2,048 upstream connections on demand. When all are busy, a request waits up to 250 ms for a connection before returning HTTP 502. HTTP/2 and protocol upgrades use Go's standard reverse proxy.
 
-Earlier builds allowed 1,024 upstream connections per route. A repeat `forj deploy` reuses the installed proxy. [Update the pooled image](docs/migrate-nginx.md#update-an-existing-pooled-go-image) during maintenance to pick up the higher limit.
+Earlier builds allowed 1,024 upstream connections per route. A repeat `forj deploy` reuses the installed proxy. [Update the pooled image](docs/migrate-nginx.md#update-an-existing-go-image) during maintenance to pick up the higher limit.
 
 ### Deploy with GoForj
 
@@ -409,13 +416,13 @@ In an [earlier test](bench/observations/tls2k-busy/report.md), the pooled listen
 
 ## Test from source
 
-Run the same module checks and benchmark replay as CI with Go 1.26 or later, a C compiler for the race detector, and Python 3.10 or later. These checks require no Docker host. The standard server module still supports Go 1.25.
+Run the same module checks and benchmark replay as CI with Go 1.26 or later, a C compiler for the race detector, and Python 3.10 or later. These checks require no Docker host. CertMagic and its ACME client require Go 1.26 for both Go images.
 
 ```sh
 ./bench/verify
 ```
 
-To test HTTPS with a private ACME server, build the default image and run the smoke test. It uses a temporary Docker network and publishes no host ports.
+To test automatic HTTPS, HTTP-01, TLS-ALPN-01 and certificate rotation, build the default image and run the smoke test with OpenSSL installed. It uses a private ACME server on a temporary Docker network and publishes no host ports.
 
 ```sh
 docker build -t forj-ingress:dev .
