@@ -172,6 +172,8 @@ Each client sends its own ID and sequence number and checks the complete reply. 
 
 ## Run a soak test
 
+In the [six-minute CertMagic test](soaks/certmagic-6m/report.md), each Go image renewed its certificate twice and switched backends twice. Clients verified 53,779 exchanges across the two Go images without a traffic error. The private issuer used five-minute certificates to exercise renewal during the short run. To repeat it in a disposable checkout of [`b252d2c`](https://github.com/goforj/ingress/tree/b252d2c041df15453c7a3414388fda7ba58c2dff), change `lifetime 15m` to `lifetime 5m` in `bench/soak.py` and run `./bench/soak.py --minutes 6`.
+
 In [22 hours of mixed traffic](soaks/validated-22h/report.md), clients verified 25,753,011 exchanges across five proxies without a traffic error. Standard Go completed 99.952% of its schedule. Each Go build switched backends 264 times and renewed a short-lived certificate 131 times through a private issuer.
 
 The [initial 23-hour run](observations/initial-23h/report.md) recorded 110 errors on NGINX. The client tried to reuse connections after the server sent `Connection: close`. The [corrected driver](https://github.com/goforj/ingress/commit/cd44daa2d24b5998c9f52fefdc16ccd00583b3a9) opened a new connection for the next request. Both runs used the same five image IDs and overlapped on the lab host. These errors are separate from the [four missed responses during a deployment](observations/forj-deploy-7cd30aa/report.md).
