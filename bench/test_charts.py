@@ -252,6 +252,17 @@ class Charts(unittest.TestCase):
             ):
                 readme.confirmations()
 
+    def test_banner_layout_is_independent_of_the_github_theme(self):
+        header = readme.README.read_text().split("</h1>", 1)[0]
+        # GitHub rewrites theme queries on <source>, dropping any width condition.
+        self.assertNotIn("prefers-color-scheme", header)
+        self.assertIn('media="(max-width: 600px)"', header)
+        for filename in ("ingress.svg", "ingress-compact.svg"):
+            with self.subTest(filename=filename):
+                self.assertIn(f'"docs/images/{filename}"', header)
+                banner = ElementTree.parse(readme.IMAGES / filename)
+                self.assertIn("prefers-color-scheme: dark", banner.findtext("{*}style"))
+
     def test_banners_use_the_standalone_gateway_outlines(self):
         logo = ElementTree.parse(readme.IMAGES / "logo.svg")
         # The transit map uses the front face and arrow without the logo's depth.
@@ -259,11 +270,8 @@ class Charts(unittest.TestCase):
             logo.find(f".//{{*}}path[@fill='url(#{face})']").attrib["d"]
             for face in ("front", "tip")
         ]
-        header = readme.README.read_text().split("</h1>", 1)[0]
-        for suffix in ("", "-dark", "-compact", "-compact-dark"):
-            filename = f"ingress{suffix}.svg"
+        for filename in ("ingress.svg", "ingress-compact.svg"):
             with self.subTest(filename=filename):
-                self.assertIn(f'"docs/images/{filename}"', header)
                 banner = ElementTree.parse(readme.IMAGES / filename)
                 gateway = banner.findall(".//*[@id='ingress']/{*}path")
                 self.assertEqual([path.attrib["d"] for path in gateway], outlines)

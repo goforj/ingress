@@ -1,8 +1,6 @@
 <h1 id="goforj-ingress" align="center">
   <picture>
-    <source media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset="docs/images/ingress-compact-dark.svg">
     <source media="(max-width: 600px)" srcset="docs/images/ingress-compact.svg">
-    <source media="(prefers-color-scheme: dark)" srcset="docs/images/ingress-dark.svg">
     <img src="docs/images/ingress.svg" width="100%" alt="GoForj Ingress">
   </picture>
 </h1>
