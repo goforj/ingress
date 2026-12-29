@@ -240,6 +240,24 @@ Rates, p99 latency and CPU time are medians across trials. Peak memory is the hi
 
 <!-- benchmarks:start -->
 
+<details>
+<summary>Standard and pooled Go with a supplied certificate</summary>
+
+The [Go preview at `5e4b500`](https://github.com/goforj/ingress/commit/5e4b50079f418e4969d5f5e1b693a10bdd039f21) ran once per build. In each run, all four proxies served the same PEM certificate. The measurements exclude certificate issuance and renewal.
+
+| Median rate | GoForj | Traefik | Caddy | NGINX |
+|---|---:|---:|---:|---:|
+| HTTPS requests/s, standard | 57,570 | 50,093 | 38,166 | 115,717 |
+| HTTPS requests/s, pooled | 114,714 | 49,823 | 37,681 | 114,676 |
+| New TLS connections/s, standard | 7,516 | 6,621 | 6,442 | 5,887 |
+| New TLS connections/s, pooled | 8,066 | 6,654 | 6,446 | 5,901 |
+
+Each proxy ran 2 trials per workload. The HTTPS test reused 512 connections for 5 seconds. The second test opened 15,000 fresh TLS connections with 16 clients. All trials finished without errors.
+
+[Standard results](bench/records/certmagic-native/report.md) · [Pooled results](bench/records/certmagic-pooled/report.md) · [Latency, CPU and memory comparison](bench/records/certmagic-pooled/comparison.md)
+
+</details>
+
 ### Mixed API and persistent HTTPS
 
 The mixed API test used 128 clients cycling through two GETs, a 4 KiB POST and a request for a missing resource. The HTTPS test used 512 clients fetching 1 KiB responses over persistent TLS 1.3 connections. Both used HTTP/1.1. The [two 5-second trials](bench/records/tls-api-stable/report.md) ran in opposite proxy orders.

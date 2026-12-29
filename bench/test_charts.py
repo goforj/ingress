@@ -185,6 +185,20 @@ class Charts(unittest.TestCase):
         _, _, values = charts.column("", "", groups, "tls", "cpu_seconds")
         self.assertEqual(values, [("0.00", 0.0)] * len(NAMES))
 
+    def test_supplied_tls_requires_both_images_and_verified_samples(self):
+        base = report.load(readme.ROOT / "records/certmagic-native")
+        plan, host, rows = report.load(readme.ROOT / "records/certmagic-pooled")
+        section = readme.supplied_tls()
+        self.assertIn(section, readme.README.read_text())
+        for changes in ({"pooled": False}, {"commit": "other"}, {"dirty": True}, {}):
+            samples = rows if changes else [dict(rows[0], errors=1)]
+            with (
+                self.subTest(changes=changes),
+                patch.object(report, "load", side_effect=[base, (plan | changes, host, samples)]),
+                self.assertRaisesRegex(ValueError, "verified standard and pooled"),
+            ):
+                readme.supplied_tls()
+
     def test_require_clean_pooled_source(self):
         base, host, samples = report.load(readme.ROOT / "records/tls-api-stable")
         for changes in ({"pooled": False}, {"dirty": True}, {}):

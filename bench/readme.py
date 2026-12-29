@@ -218,6 +218,40 @@ def guide_tables():
     return replace_section(text, "transports", table("Clients", transports))
 
 
+def supplied_tls():
+    """Compare the same certificate and client workload on both deployable Go builds."""
+    standard, machine, first = report.load(ROOT / "records/certmagic-native")
+    pooled, host, second = report.load(ROOT / "records/certmagic-pooled")
+    report.check_plan(pooled, standard)
+    if (
+        machine != host
+        or standard["commit"] != pooled["commit"]
+        or standard["dirty"]
+        or pooled["dirty"]
+        or not standard["native"]
+        or standard["pooled"]
+        or not pooled["pooled"]
+        or not all(map(report.passed, first + second))
+    ):
+        raise ValueError("Use verified standard and pooled images from one clean revision")
+    builds = {"standard": report.group(first), "pooled": report.group(second)}
+    cases = [
+        (f"{label}, {build}", groups, mode)
+        for mode, label in (("tls", "HTTPS requests/s"), ("churn", "New TLS connections/s"))
+        for build, groups in builds.items()
+    ]
+    return "\n\n".join(
+        [
+            "<details>\n<summary>Standard and pooled Go with a supplied certificate</summary>",
+            f"The [Go preview at `{pooled['commit'][:7]}`](https://github.com/goforj/ingress/commit/{pooled['commit']}) ran once per build. In each run, all four proxies served the same PEM certificate. The measurements exclude certificate issuance and renewal.",
+            table("Median rate", cases),
+            f"Each proxy ran {pooled['repeat']} trials per workload. The HTTPS test reused {pooled['cases']['tls']} connections for {pooled['seconds']} seconds. The second test opened 15,000 fresh TLS connections with {pooled['cases']['churn']} clients. All trials finished without errors.",
+            "[Standard results](bench/records/certmagic-native/report.md) · [Pooled results](bench/records/certmagic-pooled/report.md) · [Latency, CPU and memory comparison](bench/records/certmagic-pooled/comparison.md)",
+            "</details>",
+        ]
+    )
+
+
 def deployment_section():
     """Keep the compact table in sync with the per-second deployment samples."""
     runs = replay.load_runs(sorted((ROOT / DEPLOY).glob("run-*")))
@@ -260,7 +294,7 @@ def deployment_section():
 def artifacts():
     plan, groups, redirects = confirmations()
     section, tables = snapshot(plan, groups, redirects)
-    section += "\n\n" + deployment_section()
+    section = "\n\n".join([supplied_tls(), section, deployment_section()])
     return {
         README: replace_section(README.read_text(), "benchmarks", section),
         GUIDE: guide_tables(),
