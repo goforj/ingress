@@ -20,7 +20,7 @@ git apply --reverse --unidiff-zero bench/experiments/origin-read.patch
 
 ## Idle connections in native Go
 
-The standard Go proxy keeps up to **128 idle upstream connections per route** for 30 seconds. We tried 512. That helped closely spaced bursts, but four busy routes could then hold 2,048 idle sockets on a shared host. We kept 128. This setting applies to the standard Go transport. The [pooled HTTP/1.1 preview](../../README.md#pooled-http11) has its own connection pool.
+The standard Go proxy keeps up to **128 idle upstream connections per route** for 30 seconds. We tried 512. That helped closely spaced bursts, but four busy routes could then hold 2,048 idle sockets on a shared host. We kept 128. This setting applies to the standard Go transport. The [pooled HTTP/1.1 preview](../../docs/docker.md#pooled-http11) has its own connection pool.
 
 ### Continuous traffic
 

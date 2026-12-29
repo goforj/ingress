@@ -52,7 +52,7 @@ Start with a concrete symptom, such as rising p99 during uploads. Pick the small
 |---|---|---|
 | HTTP forwarding, buffers or redirects | http, tls, api | Uploads, downloads, streams, fresh TLS and the other Go build |
 | TCP or UDP relays | tcp, udp | Low and high concurrency, idle connections and listener changes |
-| TLS policy or live routes | [Private HTTPS test](../README.md#try-native-go) | [Deployment under load](deploy/README.md) and [certificate renewal](#run-a-soak-test) |
+| TLS policy or live routes | [Private HTTPS test](../docs/docker.md#try-native-go) | [Deployment under load](deploy/README.md) and [certificate renewal](#run-a-soak-test) |
 
 1. **Record a clean baseline.** Use `--native` for the standard image or `--pooled` for the optional path. Omitting both tests a fixed backend. Record the same host, driver, proxy versions, concurrency and limits on both sides.
 2. **Measure the cause.** Use a [CPU profile](#profile-the-go-proxy), [heap samples](#profile-memory-under-load) or a focused Go benchmark in a separate run. Write a regression test for the behavior you need to preserve. Change one thing at a time.
@@ -60,7 +60,7 @@ Start with a concrete symptom, such as rising p99 during uploads. Pick the small
 4. **Check the tradeoff.** Inspect errors, p99, CPU per verified operation and peak memory alongside throughput. If all proxies move together or the gain is inside the run-to-run range, repeat the comparison. Keep failed and unsupported cells visible. Reject a faster path that drops traffic or weakens authentication, TLS, request handling or isolation.
 5. **Leave the evidence.** Commit the two named records and the generated comparison. Describe the hypothesis, result, cost and decision in the PR. Preserve useful [rejected experiments](experiments/README.md) and [failed observations](#review-a-run-with-errors) separately. Keep credentials, private host details, certificates and profiles out of Git.
 
-Run the [full sweep](../README.md#run-the-comparison) on the affected build before making a broad throughput claim. For changes to shared routes or certificate handling, check both Go images under sustained traffic. [Refresh the README](#refresh-the-readme-charts) only from verified records, then run `./bench/verify`. Follow the [image release guide](../docs/releasing.md) to ship the change.
+Run the [full sweep](../BENCHMARKS.md#run-the-comparison) on the affected build before making a broad throughput claim. For changes to shared routes or certificate handling, check both Go images under sustained traffic. [Refresh the README](#refresh-the-readme-charts) only from verified records, then run `./bench/verify`. Follow the [image release guide](../docs/releasing.md) to ship the change.
 
 ## Compare a change
 
@@ -82,7 +82,7 @@ Open `bench/records/my-change/comparison.md`. The first five tables compare all 
 
 ### Compare the two Go images
 
-The [GoForj CLI preview](https://github.com/goforj/goforj/pull/453) builds the standard image with `--ingress native` and the [pooled HTTP/1.1 image](../README.md#pooled-http11) with `--ingress pooled`. Check the pooled method and connection limits before choosing it. Both image IDs from the CLI on Linux amd64 matched the IDs in the [standard](records/native-idle-128/plan.json) and [pooled](records/pooled-vs-native/plan.json) benchmark plans.
+The [GoForj CLI preview](https://github.com/goforj/goforj/pull/453) builds the standard image with `--ingress native` and the [pooled HTTP/1.1 image](../docs/docker.md#pooled-http11) with `--ingress pooled`. Check the pooled method and connection limits before choosing it. Both image IDs from the CLI on Linux amd64 matched the IDs in the [standard](records/native-idle-128/plan.json) and [pooled](records/pooled-vs-native/plan.json) benchmark plans.
 
 These are median verified requests per second across four seven-second trials per proxy. Both runs used the same Linux host, two CPUs per proxy and the same load generator. Low-rate soak tests ran in the background. Every response passed verification.
 
@@ -176,7 +176,7 @@ Each row links to four seven-second trials per proxy on the same Linux host. TCP
 
 <!-- transports:end -->
 
-All three UDP proxies passed at 4 and 64 clients. At 256 clients, Traefik missed 1,373 checks, so the table withholds that rate. Stock Caddy has no raw TCP or UDP listener. The runner accepts up to 2,048 clients, which can exceed the proxy's [UDP session limit](../README.md#share-listeners-with-https).
+All three UDP proxies passed at 4 and 64 clients. At 256 clients, Traefik missed 1,373 checks, so the table withholds that rate. Stock Caddy has no raw TCP or UDP listener. The runner accepts up to 2,048 clients, which can exceed the proxy's [UDP session limit](../docs/ports.md#share-listeners-with-https).
 
 Four-client UDP rates varied between runs. The [same Go image](records/udp-queue-before/report.md) reached 159,340 echoes/s on a repeat. See [how we tested a shared UDP event loop](experiments/udp-ready/README.md) for both results, CPU costs and the tradeoff at one client.
 
@@ -448,7 +448,7 @@ To share a complete run that failed verification, copy its `plan.json` and `samp
 
 ### Refresh the README charts
 
-Run `python3 bench/readme.py` from the repository root. It rebuilds the [README comparisons](../README.md#benchmarks), the [Go image](#compare-the-two-go-images) and [TCP and UDP](#tcp-and-udp-by-client-count) tables in this guide, and the SVG charts in `docs/images/`. The charts use the [512-client redirects](records/redirect-512-stable/report.md) and the [API and HTTPS trials](records/tls-api-stable/report.md). Each workload or metric has a linear scale from zero to its largest value. The bar lengths use unrounded measurements.
+Run `python3 bench/readme.py` from the repository root. It rebuilds the [full comparison](../BENCHMARKS.md#results), the [Go image](#compare-the-two-go-images) and [TCP and UDP](#tcp-and-udp-by-client-count) tables in this guide, and the SVG charts in `docs/images/`. The [README chart](../README.md#benchmarks) and the full report use the [512-client redirects](records/redirect-512-stable/report.md) and the [API and HTTPS trials](records/tls-api-stable/report.md). Each workload or metric has a linear scale from zero to its largest value. The bar lengths use unrounded measurements.
 
 The workload table shows the recorded client counts on desktop. Compact tables keep all four proxies visible on phones. Bold numbers mark the highest displayed count in each row, including ties. Expand the results below a table to copy the values as text.
 
@@ -461,7 +461,7 @@ When updating the comparison, select complete, verified runs in [readme.py](read
 | [run](run) | Parses flags, builds the driver, packages the native image, and transfers files over SSH. |
 | [worker.py](worker.py) | Runs containers and collects Linux cgroup metrics. |
 | [soak.py](soak.py), [soak.go](soak.go) and [soak_report.py](soak_report.py) | Exercise and verify live route changes, short-lived certificates and sustained traffic in private networks. |
-| [readme.py](readme.py) and [charts.py](charts.py) | Draw the README charts and tables from the same measurements as the reports. |
+| [readme.py](readme.py) and [charts.py](charts.py) | Draw the charts and tables from the same measurements as the reports. |
 | [driver.go](driver.go) and [fixture.go](fixture.go) | Generate load, serve known responses, and verify payloads. |
 | [proxies.py](proxies.py) | Pins Traefik and Caddy, defines their routes, and selects the supported workloads. |
 | [main.go](main.go) and [nginx.conf](nginx.conf) | Configure the standalone Go proxy and NGINX control. |

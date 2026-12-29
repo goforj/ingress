@@ -1,4 +1,4 @@
-"""Build the README tables and SVG charts from the same four-proxy reports."""
+"""Build the benchmark tables and SVG charts from the same four-proxy reports."""
 
 from pathlib import Path
 
@@ -10,6 +10,7 @@ from proxies import NAMES
 
 ROOT = Path(__file__).resolve().parent
 README = ROOT.parent / "README.md"
+RESULTS = ROOT.parent / "BENCHMARKS.md"
 IMAGES = ROOT.parent / "docs" / "images"
 GUIDE = ROOT / "README.md"
 CLIENTS = (4, 64, 512)
@@ -227,7 +228,7 @@ def replace_section(text, name, body):
 
 
 def guide_tables():
-    """Use the same failure rules for the guide, root README and individual reports."""
+    """Use the same failure rules for the guide, comparison and individual reports."""
     builds = {
         "standard": report.group(report.load(ROOT / "records/native-idle-128")[2]),
         "pooled": report.group(report.load(ROOT / "records/pooled-vs-native")[2]),
@@ -315,12 +316,11 @@ def artifacts():
     plan, groups, redirects = confirmations()
     section, tables = snapshot(plan, groups, redirects)
     section = "\n\n".join([deployment_section(), section, supplied_tls()])
-    # The public README includes the charts without the benchmark archives.
     soak, passed = soak_report.artifacts(ROOT / "soaks/validated-22h")
     if not passed:
-        raise ValueError("Use a passing soak for the README memory charts")
+        raise ValueError("Use a passing soak for the memory charts")
     return {
-        README: replace_section(README.read_text(), "benchmarks", section),
+        RESULTS: replace_section(RESULTS.read_text(), "benchmarks", section),
         GUIDE: guide_tables(),
         **figures(plan, groups, redirects),
         **tables,

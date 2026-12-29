@@ -341,7 +341,7 @@ class DeploymentTest(unittest.TestCase):
         root = Path(__file__).parent / "observations" / "forj-deploy-7cd30aa"
         runs = sorted(root.glob("run-*"))
         self.assertEqual(len(runs), 3)
-        page = (root.parents[2] / "README.md").read_text()
+        page = (root.parents[2] / "BENCHMARKS.md").read_text()
         self.assertIn("| Go native | 0 | 0 | 0 |", page)
         self.assertIn("| Go pooled | 0 | 0 | 27,943 |", page)
         self.assertIn("| Traefik | N/A | 0 | 556,603 |", page)

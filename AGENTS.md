@@ -1,6 +1,6 @@
 # Working on GoForj Ingress
 
-Run commands from the repository root. Start with [the image choices](README.md#choose-an-image) and [the benchmark guide](bench/README.md).
+Run commands from the repository root. Start with [the image choices](docs/docker.md#choose-an-image) and [the benchmark guide](bench/README.md).
 
 ## Verify a checkout
 
@@ -29,7 +29,7 @@ Save passing runs with `--record`. Keep complete failed runs for investigation u
 
 Run [the soak test](bench/README.md#run-a-soak-test) on a Linux Docker host. Use `./bench/soak.py --minutes 1` to check the harness and `./bench/soak.py` for four hours of traffic. The two Go images switch routes during bursts and renew short-lived certificates. The other proxies have static routes and certificates. The paced counts measure continuity and depend on which protocols each proxy serves.
 
-Use [the report reader](bench/README.md#read-a-soak-report) to inspect a live run or archive a complete one. Regenerate the [README charts and tables](bench/README.md#refresh-the-readme-charts) with `python3 bench/readme.py` after updating the featured throughput records.
+Use [the report reader](bench/README.md#read-a-soak-report) to inspect a live run or archive a complete one. Regenerate the [benchmark charts and tables](bench/README.md#refresh-the-readme-charts) with `python3 bench/readme.py` after updating the featured throughput records.
 
 ## Ship images
 

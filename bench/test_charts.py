@@ -35,8 +35,9 @@ class Charts(unittest.TestCase):
 
     def test_headline_uses_the_same_build_as_the_chart(self):
         _, groups, redirects = readme.confirmations()
-        summary = readme.README.read_text().split("## Deploy with GoForj")[0]
-        self.assertIn("(#pooled-http11)", summary)
+        summary = readme.README.read_text().partition("## Benchmarks")[2]
+        self.assertIn("(docs/docker.md#pooled-http11)", summary)
+        self.assertIn('href="BENCHMARKS.md"', summary)
         peak = report.cell(redirects[-1][1]["http", "go"], "rate")
         self.assertIn(f"{peak} HTTP redirects per second", summary)
         go = report.measurement(groups["tls", "go"], "rate")
@@ -57,7 +58,10 @@ class Charts(unittest.TestCase):
         }
         for path, svg in readme.figures(plan, api, redirects).items():
             with self.subTest(path=path):
-                self.assertIn(f'docs/images/{path.name}"', readme.README.read_text())
+                reference = f'docs/images/{path.name}"'
+                self.assertIn(reference, readme.RESULTS.read_text())
+                if path.stem.startswith("throughput"):
+                    self.assertIn(reference, readme.README.read_text())
                 root = ElementTree.fromstring(svg)
                 self.assertEqual(root.attrib["role"], "img")
                 self.assertTrue(root.findtext("{*}title"))
@@ -210,7 +214,7 @@ class Charts(unittest.TestCase):
         base = report.load(readme.ROOT / "records/certmagic-native")
         plan, host, rows = report.load(readme.ROOT / "records/certmagic-pooled")
         section = readme.supplied_tls()
-        self.assertIn(section, readme.README.read_text())
+        self.assertIn(section, readme.RESULTS.read_text())
         for changes in ({"pooled": False}, {"commit": "other"}, {"dirty": True}, {}):
             samples = rows if changes else [dict(rows[0], errors=1)]
             with (

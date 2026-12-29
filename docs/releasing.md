@@ -12,7 +12,7 @@ The [Ingress workflow](../.github/workflows/image.yml) owns publishing. A pull r
 ## Prepare the change
 
 1. For a performance change, [compare matching runs](../bench/README.md#improve-a-workload) and keep the baseline, comparison and tradeoffs with the PR. Reuse the recorded results for a documentation-only change.
-2. Update the [Docker setup](../README.md#start-ingress-once-per-host), [archive download](../README.md#prebuilt-images) and other image tags in the README. Note any change to TLS storage, ports, labels, compatibility or [host migration](migrate-nginx.md). Publishing images leaves the GoForj CLI source pin and installed proxies unchanged.
+2. Update the [Docker setup](../README.md#start-ingress-once-per-host), [archive download](docker.md#prebuilt-images) and other image tags in the [Docker guide](docker.md). Note any change to TLS storage, ports, labels, compatibility or [host migration](migrate-nginx.md). Publishing images leaves the GoForj CLI source pin and installed proxies unchanged.
 3. Run `./bench/verify` at the repository root. The PR workflow tests HTTPS, TCP and UDP on both Go builds and checks a two-domain NGINX cutover and rollback. Review the checks and squash-merge the PR.
 
 ## Tag the tested commit
@@ -49,7 +49,7 @@ gh release download "$version" --repo goforj/ingress --dir "$dist"
 ./scripts/verify_release.py "$version" "$dist"
 ```
 
-Expect four lines with the same commit prefix. Check the [public release](https://github.com/goforj/ingress/releases) for both variants, both architectures and SHA256SUMS. Try the [tagged build](../README.md#start-ingress-once-per-host) and [archive download](../README.md#prebuilt-images) without registry credentials. With GHCR read access, inspect both manifests.
+Expect four lines with the same commit prefix. Check the [public release](https://github.com/goforj/ingress/releases) for both variants, both architectures and SHA256SUMS. Try the [tagged build](../README.md#start-ingress-once-per-host) and [archive download](docker.md#prebuilt-images) without registry credentials. With GHCR read access, inspect both manifests.
 
 ```sh
 docker buildx imagetools inspect "ghcr.io/goforj/ingress:$version"
