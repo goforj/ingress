@@ -4,7 +4,7 @@ Run commands from the repository root. Start with [the image choices](README.md#
 
 ## Verify a checkout
 
-Run `./bench/verify` before and after a change. It runs race tests and vet for the root, `bench`, and `pooled` modules, tests the pooled build overlay, and checks saved reports in temporary directories. For offline replay alone, run `python3 -B -m unittest discover -s bench`.
+Run `./bench/verify` before and after a change. It runs race tests and vet for the root, `bench`, and `pooled` modules, tests the pooled build overlay, checks saved reports in temporary directories, and verifies the release archive checker against synthetic images. For offline replay alone, run `python3 -B -m unittest discover -s bench`.
 
 | Change | Start here |
 |---|---|
@@ -19,7 +19,7 @@ The default Docker target is `native`. Use `--target pooled` for pooled HTTP/1.1
 
 ## Reproduce a performance change
 
-Use an authorized Linux Docker host. [Record a baseline](bench/README.md#compare-a-change) before editing, then compare on the same host. Use `--native` or `--pooled` to exercise a deployable image. The default fixed backend bypasses live route selection.
+Follow [Improve a workload](bench/README.md#improve-a-workload) on an authorized Linux Docker host. [Record a baseline](bench/README.md#compare-a-change) before editing, then compare on the same host. Use `--native` or `--pooled` to exercise a deployable image. The default fixed backend bypasses live route selection.
 
 Keep the client, backend, proxy configurations, and pinned images constant across a comparison. New runs compare GoForj, Traefik, Caddy, and NGINX. Keep all four columns visible and mark unsupported cases explicitly. If the workload changes, record a new baseline. Check errors, p99, CPU, peak memory, and the other proxies before attributing a change to Go. Use separate profiled runs for allocation analysis.
 
@@ -30,3 +30,7 @@ Save passing runs with `--record`. Keep complete failed runs for investigation u
 Run [the soak test](bench/README.md#run-a-soak-test) on a Linux Docker host. Use `./bench/soak.py --minutes 1` to check the harness and `./bench/soak.py` for four hours of traffic. The two Go images switch routes during bursts and renew short-lived certificates. The other proxies have static routes and certificates. The paced counts measure continuity and depend on which protocols each proxy serves.
 
 Use [the report reader](bench/README.md#read-a-soak-report) to inspect a live run or archive a complete one. Regenerate the [README charts and tables](bench/README.md#refresh-the-readme-charts) with `python3 bench/readme.py` after updating the featured throughput records.
+
+## Ship images
+
+Follow [Release GoForj Ingress](docs/releasing.md) for the exact tag, verification and recovery commands. A merge runs checks. Pushing a version tag from tested main publishes standard and pooled Linux images for AMD64 and ARM64. Check the GitHub release with `./scripts/verify_release.py` and exercise the downloaded images. Keep the GoForj CLI pin and any running proxy upgrades separate from an Ingress release.

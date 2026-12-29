@@ -2,7 +2,7 @@
 
 Compare GoForj Ingress, Traefik, Caddy, and NGINX side by side. Every new run prints the same four columns in the terminal and saves them in Markdown. The tables show verified throughput, errors, p99 latency, peak memory, and CPU time per verified operation.
 
-[Full workload sweep](observations/pooled-sweep-486fcca/report.md) · [Deployment results](observations/forj-deploy-7cd30aa/report.md) · [Run a deployment](deploy/README.md) · [Verify a checkout](#verify-a-checkout) · [Compare a change](#compare-a-change) · [Workloads](#choose-a-workload) · [Profiling](#profile-the-go-proxy) · [Saved results](#keep-or-replay-a-run)
+[Full workload sweep](observations/pooled-sweep-486fcca/report.md) · [Deployment results](observations/forj-deploy-7cd30aa/report.md) · [Run a deployment](deploy/README.md) · [Verify a checkout](#verify-a-checkout) · [Improve a workload](#improve-a-workload) · [Compare a change](#compare-a-change) · [Workloads](#choose-a-workload) · [Profiling](#profile-the-go-proxy) · [Saved results](#keep-or-replay-a-run)
 
 For a short comparison of persistent HTTPS and mixed API requests, replace `docker@lab` with your [Linux Docker host](#set-up-the-lab). Run this from the repository root.
 
@@ -20,7 +20,7 @@ python3 -B -m unittest discover -s bench
 
 The tests rebuild reports, CSV files, and comparisons in temporary directories. A passing run ends with `OK` and leaves the checkout untouched.
 
-For the full CI checks before Docker, install Go 1.26 or later and a C compiler for the race detector. Run the following command to include all three Go modules and the pooled TLS integration.
+For the full CI checks before Docker, install Go 1.26 or later and a C compiler for the race detector. Run the following command to include all three Go modules, the pooled TLS integration and release archive checks.
 
 ```sh
 ./bench/verify
@@ -44,6 +44,24 @@ Each proxy gets the same certificate, backend, client concurrency, and resource 
 
 The stock Caddy image has no raw TCP or UDP module. Those cells show `N/A`. HTTP redirects check the exact HTTPS destination. Traefik returns 301 for the test GET, while GoForj, Caddy, and NGINX return 308.
 
+## Improve a workload
+
+Start with a concrete symptom, such as rising p99 during uploads. Pick the smallest workload that reproduces it, then check the paths that share the changed code. Run from the repository root on the [same quiet Docker host](#set-up-the-lab).
+
+| Change | Start with | Check before merging |
+|---|---|---|
+| HTTP forwarding, buffers or redirects | http, tls, api | Uploads, downloads, streams, fresh TLS and the other Go build |
+| TCP or UDP relays | tcp, udp | Low and high concurrency, idle connections and listener changes |
+| TLS policy or live routes | [Private HTTPS test](../README.md#try-native-go) | [Deployment under load](deploy/README.md) and [certificate renewal](#run-a-soak-test) |
+
+1. **Record a clean baseline.** Use `--native` for the standard image or `--pooled` for the optional path. Omitting both tests a fixed backend. Record the same host, driver, proxy versions, concurrency and limits on both sides.
+2. **Measure the cause.** Use a [CPU profile](#profile-the-go-proxy), [heap samples](#profile-memory-under-load) or a focused Go benchmark in a separate run. Write a regression test for the behavior you need to preserve. Change one thing at a time.
+3. **Compare clean commits.** Commit the baseline record and candidate code before the measured rerun. Check `plan.json` for the expected commit and a false dirty flag. Use `--compare` to inherit the baseline settings. A changed driver, backend, control image or workload needs a new baseline.
+4. **Check the tradeoff.** Inspect errors, p99, CPU per verified operation and peak memory alongside throughput. If all proxies move together or the gain is inside the run-to-run range, repeat the comparison. Keep failed and unsupported cells visible. Reject a faster path that drops traffic or weakens authentication, TLS, request handling or isolation.
+5. **Leave the evidence.** Commit the two named records and the generated comparison. Describe the hypothesis, result, cost and decision in the PR. Preserve useful [rejected experiments](experiments/README.md) and [failed observations](#review-a-run-with-errors) separately. Keep credentials, private host details, certificates and profiles out of Git.
+
+Run the [full sweep](../README.md#run-the-comparison) on the affected build before making a broad throughput claim. For changes to shared routes or certificate handling, check both Go images under sustained traffic. [Refresh the README](#refresh-the-readme-charts) only from verified records, then run `./bench/verify`. Follow the [image release guide](../docs/releasing.md) to ship the change.
+
 ## Compare a change
 
 A live comparison requires the same load driver on both sides. The current driver honors HTTP responses that signal the end of a connection. Records from earlier drivers still replay offline. Take a fresh baseline before testing a code change.
@@ -54,7 +72,7 @@ Start from a clean checkout. This example measures the pooled Go image with pers
 ./bench/run --host docker@lab --pooled --cases tls api --seconds 5 --repeat 2 --record my-lab
 ```
 
-A passing run writes `bench/records/my-lab/report.md`. Change the Go proxy, then rerun on the same machine. The runner inherits the image variant, cases, duration, and trial count from the baseline.
+A passing run writes `bench/records/my-lab/report.md`. Commit that directory. Make and commit the proxy change, then rerun on the same machine with a clean working tree. The runner inherits the image variant, cases, duration, and trial count from the baseline.
 
 ```sh
 ./bench/run --host docker@lab --compare bench/records/my-lab --record my-change

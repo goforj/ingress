@@ -55,7 +55,7 @@ Across all 22 runs the driver verified 220,946,974 responses with zero errors. E
 
 ## Reproduce the test
 
-Run these commands from the root of a clean preview checkout. Replace `docker@lab` with your [Linux Docker host](../../README.md#set-up-the-lab). The patches apply to [the tested relay](https://github.com/goforj/ingress/blob/be7f644f498bbdaae8f93d1c2aaf340c054c5111/internal/transport/relay.go).
+Run these commands from the root of a clean Ingress checkout. Replace `docker@lab` with your [Linux Docker host](../../README.md#set-up-the-lab). The patches apply to [the tested relay](https://github.com/goforj/ingress/blob/be7f644f498bbdaae8f93d1c2aaf340c054c5111/internal/transport/relay.go).
 
 ```sh
 patches=bench/experiments/tcp-relay

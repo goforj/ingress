@@ -6,7 +6,7 @@ The v0.1.0 image reloads NGINX workers when a route changes. In a [deployment un
 
 ## Before the cutover
 
-Run these commands on the Docker host from the Go preview checkout. This example assumes the CLI created `forj-ingress` with the standard volume and public ports. Pause deployments for all projects. Record the output privately and back up the `forj-ingress-data` volume, including keys and ACME state.
+Run these commands on the Docker host from a checkout of the Ingress release tag. This example assumes the CLI created `forj-ingress` with the standard volume and public ports. Pause deployments for all projects. Record the output privately and back up the `forj-ingress-data` volume, including keys and ACME state.
 
 ```sh
 docker inspect -f '{{index .Config.Labels "dev.goforj.proxy"}} {{.Image}}' forj-ingress
