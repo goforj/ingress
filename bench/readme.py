@@ -4,6 +4,7 @@ from pathlib import Path
 
 import charts
 import report
+import soak_report
 from deploy import replay
 from proxies import NAMES
 
@@ -35,11 +36,13 @@ def table(heading, cases, field="rate"):
     return "\n".join(lines)
 
 
-def details(cases, heading):
+def details(cases, heading, summary, method):
     """Keep each table in a single unit so narrow screens never split a result."""
     lines = [
         "<details>",
-        "<summary>Rates, latency, CPU and peak memory</summary>",
+        f"<summary>{summary}</summary>",
+        "",
+        method,
         "",
         table(heading, cases),
         "",
@@ -148,26 +151,46 @@ def snapshot(plan, groups, redirects):
     section = "\n\n".join(
         [
             "### Mixed API and persistent HTTPS",
-            f"The mixed API test used {api} clients cycling through two GETs, a 4 KiB POST and a request for a missing resource. The HTTPS test used {tls} clients fetching 1 KiB responses over persistent TLS 1.3 connections. Both used HTTP/1.1. The [two {plan['seconds']}-second trials](bench/records/tls-api-stable/report.md) ran in opposite proxy orders.",
-            "![Requests per second for mixed API and persistent HTTPS. The fastest rate in each row is bold.](docs/images/requests.svg)",
-            f"With {api} API clients, GoForj served the most requests per second and used the least CPU time per request. NGINX had the lowest p99 latency and peak memory.",
+            f"With {api} API clients, pooled GoForj led on throughput and used the least CPU per request. "
+            "NGINX had the lowest p99 latency and peak memory. Their persistent HTTPS rates were within 0.4% of each other.",
             """<picture>
   <source media="(max-width: 600px)" srcset="docs/images/mixed-api-compact.svg">
-  <img src="docs/images/mixed-api.svg" alt="Mixed API latency, CPU time and memory for pooled GoForj, Traefik, Caddy and NGINX. The tables below give all the values.">
+  <img src="docs/images/mixed-api.svg" alt="Mixed API results for pooled GoForj, Traefik, Caddy and NGINX. Lower values are better. Exact values follow in the tables.">
 </picture>""",
-            details(workloads, "Requests/s"),
+            details(
+                workloads,
+                "Requests/s",
+                "API and HTTPS rates, latency, CPU and memory",
+                f"Each API client cycled through two GETs, a 4 KiB POST and a missing resource. "
+                f"The HTTPS test used {tls} clients fetching 1 KiB responses over persistent TLS 1.3 connections. "
+                f"Both used HTTP/1.1. The [two {plan['seconds']}-second trials](bench/records/tls-api-stable/report.md) "
+                "reversed the proxy order. [Compact rate table](docs/images/requests.svg)",
+            ),
             "### HTTP redirects with the pooled listener",
-            f"NGINX led at {few}. GoForj served the most redirects per second at {normal} and {busy}.",
-            "![Redirects per second with 4, 64 and 512 persistent clients. The fastest rate in each row is bold.](docs/images/redirects.svg)",
-            "The [shared worker comparisons](bench/README.md#shared-redirect-workers) used two four-second trials at four clients and four eight-second trials at each higher count. The client checked the HTTPS destination and status code for every GET. Traefik returned 301 and the other proxies returned 308.",
-            details(redirects, "Redirects/s"),
+            f"NGINX led at {few}. GoForj led at {normal} and {busy}.",
+            "![Verified HTTP redirects per second for each proxy at 4, 64 and 512 clients. Bold marks the highest rate.](docs/images/redirects.svg)",
+            details(
+                redirects,
+                "Redirects/s",
+                "Redirect rates, latency, CPU and memory",
+                "The [redirect tests](bench/README.md#shared-redirect-workers) ran two four-second trials at four clients "
+                "and four eight-second trials at each higher count. The client checked each destination and status code. "
+                "Traefik returned 301 and the others returned 308.",
+            ),
             "### Complete workload sweep",
-            f"The [pooled build at `{source[:7]}`](https://github.com/goforj/ingress/commit/{source}) passed {verified} of {len(labels)} workloads. This [separate run](bench/{SWEEP}/report.md) used {full['repeat']} trials per proxy, alternating proxy order. Rates are medians. The last row counts connections that still responded after the idle interval.",
-            "![Verified operations per second and idle connection counts across all ten workloads.](docs/images/workloads.svg)",
-            f"Stock Caddy has no raw TCP or UDP listener. **FAIL** means at least one trial failed verification. [TCP and UDP by client count](bench/README.md#tcp-and-udp-by-client-count) · [Error counts](bench/{SWEEP}/report.md#total-errors) · [Samples](bench/{SWEEP}/samples.jsonl) · [CSV](bench/{SWEEP}/results.csv)",
-            "<details>\n<summary>Workload sizes and all values</summary>\n\n"
+            f"The [pooled build](https://github.com/goforj/ingress/commit/{source}) passed {verified} of {len(labels)} workloads "
+            f"in a [separate run](bench/{SWEEP}/report.md) with {full['repeat']} trials per proxy. "
+            "Bold marks the highest rate in each row. The last row counts connections that still responded after the idle interval.",
+            """<picture>
+  <source media="(max-width: 600px)" srcset="docs/images/workloads-compact.svg">
+  <img src="docs/images/workloads.svg" alt="Verified operations per second and idle connections for GoForj, Traefik, Caddy and NGINX across ten workloads.">
+</picture>""",
+            "N/A means stock Caddy lacks a TCP or UDP listener. FAIL means at least one trial failed verification.",
+            "<details>\n<summary>Workload sizes, results and raw samples</summary>\n\n"
             + table("Operations/s", cases)
-            + "\n\n</details>",
+            + f"\n\n[TCP and UDP by client count](bench/README.md#tcp-and-udp-by-client-count) · "
+            f"[Error counts](bench/{SWEEP}/report.md#total-errors) · [Samples](bench/{SWEEP}/samples.jsonl) · "
+            f"[CSV](bench/{SWEEP}/results.csv)\n\n</details>",
         ]
     )
     return section, {
@@ -181,6 +204,13 @@ def snapshot(plan, groups, redirects):
             cells(redirects),
         ),
         IMAGES / "workloads.svg": charts.rate_table(
+            "Operations per second and idle connection counts",
+            "Operations/s",
+            [label for label, _, _ in cases],
+            cells(cases),
+            clients=[full["cases"][mode] for _, _, mode in cases],
+        ),
+        IMAGES / "workloads-compact.svg": charts.rate_table(
             "Operations per second and idle connection counts",
             "Ops/s",
             [short for short, _ in labels.values()],
@@ -243,9 +273,9 @@ def supplied_tls():
     return "\n\n".join(
         [
             "<details>\n<summary>Standard and pooled Go with a supplied certificate</summary>",
-            f"The [Go preview at `{pooled['commit'][:7]}`](https://github.com/goforj/ingress/commit/{pooled['commit']}) ran once per build. In each run, all four proxies served the same PEM certificate. The measurements exclude certificate issuance and renewal.",
+            f"Both [Go builds](https://github.com/goforj/ingress/commit/{pooled['commit']}), Traefik, Caddy and NGINX served the same PEM certificate. The measurements exclude issuance and renewal.",
             table("Median rate", cases),
-            f"Each proxy ran {pooled['repeat']} trials per workload. The HTTPS test reused {pooled['cases']['tls']} connections for {pooled['seconds']} seconds. The second test opened 15,000 fresh TLS connections with {pooled['cases']['churn']} clients. All trials finished without errors.",
+            f"The tests reused {pooled['cases']['tls']} connections for {pooled['seconds']} seconds or opened 15,000 new connections with {pooled['cases']['churn']} clients. Each proxy passed {pooled['repeat']} trials per workload.",
             "[Standard results](bench/records/certmagic-native/report.md) · [Pooled results](bench/records/certmagic-pooled/report.md) · [Latency, CPU and memory comparison](bench/records/certmagic-pooled/comparison.md)",
             "</details>",
         ]
@@ -264,29 +294,19 @@ def deployment_section():
     return "\n\n".join(
         [
             "### Two apps on one host",
-            (
-                "Standard Go Ingress completed all **2,711,000 requests with no retries**. "
-                "We updated one app, rejected an unhealthy release and rolled back while the second app kept serving."
-            ),
-            (
-                "**Missed requests** include requests the client could not send. "
-                "The ramp reached 20,000 requests/sec. The slow app held about 1,600 requests open."
-            ),
+            "Standard Go served **2,711,000 requests with no misses or retries** across three tests. "
+            "We deployed one app, rejected a release that failed to start and rolled back while a second app kept serving.",
+            "<details>\n<summary>Missed requests during deployment, rising traffic and a slow upstream</summary>",
+            "The ramp reached 20,000 requests per second. The slow app held about 1,600 requests open. "
+            "Misses include requests the client could not send.",
             "\n".join(lines),
-            (
-                "Traefik reached the 256 MiB memory limit in the slow test. N/A means the proxy had static routes during the comparison. "
-                "NGINX used the v0.1.0 release."
-            ),
-            (
-                "In [follow-up tests](bench/observations/forj-deploy-856b4f73/report.md), "
-                "the new Go default verified all 1,055,000 requests during deployment. "
-                "The updated pooled build verified all 681,000 requests in the slow-app test. "
-                "The table above preserves the original five-image comparison."
-            ),
-            (
-                f"[See latency and memory](bench/{DEPLOY}/report.md) · "
-                "[Run the test](bench/deploy/README.md)"
-            ),
+            "N/A marks static routes. Traefik reached its 256 MiB memory limit in the slow test. "
+            "NGINX used the v0.1.0 release.",
+            "In [follow-up tests](bench/observations/forj-deploy-856b4f73/report.md), the CLI selected standard Go "
+            "on a fresh host and verified all 1,055,000 requests during deployment. The updated pooled build "
+            "verified all 681,000 requests with the slow app. The table shows the original runs.",
+            f"[Latency and memory](bench/{DEPLOY}/report.md) · [Run the test](bench/deploy/README.md)",
+            "</details>",
         ]
     )
 
@@ -294,12 +314,17 @@ def deployment_section():
 def artifacts():
     plan, groups, redirects = confirmations()
     section, tables = snapshot(plan, groups, redirects)
-    section = "\n\n".join([supplied_tls(), section, deployment_section()])
+    section = "\n\n".join([deployment_section(), section, supplied_tls()])
+    # The public README includes the charts without the benchmark archives.
+    soak, passed = soak_report.artifacts(ROOT / "soaks/validated-22h")
+    if not passed:
+        raise ValueError("Use a passing soak for the README memory charts")
     return {
         README: replace_section(README.read_text(), "benchmarks", section),
         GUIDE: guide_tables(),
         **figures(plan, groups, redirects),
         **tables,
+        **{IMAGES / name: data for name, data in soak.items() if name.endswith(".svg")},
     }
 
 

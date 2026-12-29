@@ -1,75 +1,62 @@
 <h1 id="goforj-ingress" align="center"><img src="docs/images/ingress.svg" width="100%" alt="GoForj Ingress"></h1>
 
-**GoForj Ingress** routes HTTPS and WebSocket traffic to apps that share a Docker host. Connect the proxy to each app's private network and register a hostname. Ingress issues and renews certificates without access to the Docker socket. Your apps can use any framework.
+**GoForj Ingress** routes HTTPS and WebSockets to apps on a shared Docker host. It renews Let's Encrypt certificates without access to the Docker socket.
 
-[Serve an app](#serve-an-app) · [Manage routes](#manage-routes) · [HTTPS options](docs/https.md) · [Try native Go](#try-native-go) · [TCP and UDP](#forward-tcp-and-udp) · [Benchmarks](#benchmarks)
+[Deploy with GoForj](#deploy-with-goforj) · [Use Docker](#serve-an-app) · [Benchmarks](#benchmarks)
 
 ## Native Go preview
 
-The [pooled Go build](#pooled-http11) served **449,360 HTTP redirects per second** with 512 clients and two CPUs. It also led on mixed API throughput. GoForj and NGINX were within 0.4% on persistent HTTPS. The [v0.1.0 release](#choose-an-image) uses NGINX.
+The [Go proxy](#choose-an-image) adds [TCP and UDP](#forward-tcp-and-udp) and switches routes without a restart. The [v0.1.0 release](https://github.com/goforj/ingress/releases/tag/v0.1.0) uses NGINX.
+
+- **Standard Go** served [1,055,000 requests](bench/observations/forj-deploy-856b4f73/report.md) with **zero misses or retries** during deployment and rollback.
+- **[Pooled Go](#pooled-http11)** handled **449,360 HTTP redirects per second** with 512 clients on two CPUs.
 
 <picture>
   <source media="(max-width: 600px)" srcset="docs/images/throughput-compact.svg">
-  <img src="docs/images/throughput.svg" alt="Verified requests per second for GoForj, Traefik, Caddy and NGINX. The benchmark tables below give the results for all four proxies.">
+  <img src="docs/images/throughput.svg" alt="Requests per second for pooled GoForj, Traefik, Caddy and NGINX. GoForj led on redirects and mixed API requests. NGINX narrowly led on HTTPS.">
 </picture>
 
-[Latency and memory](#mixed-api-and-persistent-https) · [Deploy under load](#two-apps-on-one-host) · [Sustained traffic](#sustained-traffic) · [All ten workloads](#complete-workload-sweep) · [Reproduce the charts](#run-the-comparison)
+## Deploy with GoForj
 
-## Choose an image
+Point your domain at a Linux host you can reach over SSH. In a project using the [GoForj CLI preview](https://github.com/goforj/goforj/pull/453), substitute your host and domain.
 
-| Image | Where to get it | Traffic |
-|---|---|---|
-| Native Go | Default Docker build in this checkout or [`forj deploy --domain`](#deploy-with-goforj) | HTTP, HTTPS, WebSockets, TCP, UDP |
-| Go with pooled HTTP/1.1 | `--target pooled` or `--ingress pooled` | Same protocols, with [HTTP/1.1 limits](#pooled-http11) |
-| NGINX with the Go management CLI | [v0.1.0 release](https://github.com/goforj/ingress/releases/tag/v0.1.0) or `--target nginx` | HTTP, HTTPS, WebSockets |
+```sh
+forj deploy \
+  --host deploy@192.0.2.1 \
+  --domain shop.example.com
+```
 
-**Already running v0.1.0?** Route changes can interrupt requests on reused connections, including POSTs. Plan a [host-wide migration](docs/migrate-nginx.md) before relying on live updates. The Go preview switches routes without restarting the listener.
+On a fresh host, the CLI verifies the pinned source and builds standard Go Ingress. Existing hosts keep their proxy.
 
-The charts use the pooled build. Choose `--ingress pooled` in the [GoForj CLI preview](#deploy-with-goforj) to try it. [Compare both Go images](bench/README.md#compare-the-two-go-images) or [test without a public domain](#test-from-source).
+Check the route with `forj deploy:status`. Run `forj deploy` for later releases. Each project can share the proxy by supplying its own domain.
 
 ## Serve an app
 
-Use a Linux Docker host with ports 80 and 443 free. Point your domain at the host and allow inbound TCP on both ports. This example uses a running container named `shop-app` that listens on port 3000. Replace `shop.example.com` with a domain you control.
+For standalone Docker, start one proxy per Linux host. Point your domain at the host and open TCP ports 80 and 443. This example assumes `shop-app` is running on port 3000. Replace `shop.example.com` with your domain.
 
 ### 1. Build the Go preview
 
-From the root of this checkout, run the default build on the Docker host.
+From the root of this checkout on the Docker host, build the standard image.
 
 ```sh
 docker build -t forj-ingress:go .
 ```
 
-<details>
-<summary>Load the v0.1.0 NGINX release for compatibility testing</summary>
-
-Run these commands on the Docker host. Choose `amd64` for x86-64 or `arm64` for ARM64. The release archives require no registry login.
-
-```sh
-arch=amd64
-release=https://github.com/goforj/ingress/releases/download/v0.1.0
-curl -fLO "$release/ingress-$arch.tar.gz" &&
-  curl -fsSL "$release/SHA256SUMS" | grep " ingress-$arch.tar.gz$" | sha256sum -c - &&
-  docker load -i "ingress-$arch.tar.gz"
-```
-
-Use `ghcr.io/goforj/ingress:v0.1.0` in step 2 to run this version.
-
-</details>
+To test without public DNS, [run the private HTTPS test](#try-native-go).
 
 ### 2. Start the shared proxy
-
-Run this once per host. The volume holds route configuration, ACME account state, and private keys. Restrict access and back it up before replacing the container.
 
 ```sh
 docker run -d --name forj-ingress --restart unless-stopped --stop-timeout 35 \
   -p 80:80 -p 443:443 -v forj-ingress-data:/data \
-  -v /etc/forj:/etc/forj:ro \
-  forj-ingress:go
+  -v /etc/forj:/etc/forj:ro forj-ingress:go
 ```
+
+Keep the volume private and back it up. It holds routes, ACME account state and private keys. Set any [custom HTTPS policy](docs/https.md) before registering a domain.
 
 ### 3. Connect the app
 
-Create one network per project. Give the app a unique alias across all networks attached to the proxy. Only the proxy needs to publish ports on the host.
+Use a separate network per project and a unique alias across the proxy's networks. Only the proxy needs public ports.
 
 ```sh
 docker network create shop-ingress
@@ -79,108 +66,119 @@ docker network connect shop-ingress forj-ingress
 
 ### 4. Register the hostname
 
-Registration uses the Let's Encrypt production directory by default and accepts its [subscriber agreement](https://letsencrypt.org/repository/). The CLI checks that the upstream accepts TCP connections, then waits for ingress to activate the route.
+Registration checks the upstream TCP connection and activates the route. By default, it requests a production certificate from Let's Encrypt and accepts the [subscriber agreement](https://letsencrypt.org/repository/).
 
 ```sh
 docker exec forj-ingress ingress register --project shop \
   --domain shop.example.com --upstream shop-web:3000
 ```
 
-The Go proxy starts certificate issuance in the background when you register the hostname. Retry `status` until it prints the domain, issuer, and expiry. Then check that the public URL returns the response you expect from the app.
+Issuance runs in the background. Retry `status` until it shows the domain, issuer and expiry. Then check the app's response.
 
 ```sh
 docker exec forj-ingress ingress status --domain shop.example.com
 curl -fsS https://shop.example.com/
 ```
 
-For a second app, repeat steps 3 and 4 with its own network, alias, project name, and domain.
-
-```mermaid
-flowchart LR
-    shop["shop.example.com"] -->|HTTPS| proxy["GoForj Ingress"]
-    api["api.example.com"] -->|HTTPS| proxy
-    proxy -->|shop-ingress network| web["shop-web:3000"]
-    proxy -->|api-ingress network| app["api-web:8080"]
-    proxy --- data[("/data<br/>Routes and certificates")]
-```
+Repeat steps 3 and 4 for each additional app with its own network, alias, project name and domain.
 
 ## Manage routes
 
-Run these commands with trusted Docker access. Each project owns one hostname. Registering a different hostname for the same project replaces the previous route. Another project cannot claim that hostname while the route exists.
-
-| Command after `docker exec forj-ingress ingress` | Result |
-|---|---|
-| `health` | Checks that the proxy has an active configuration. |
-| `list` | Prints the current routes as JSON. |
-| `check --project shop --domain shop.example.com --upstream shop-web:3000` | Validates ownership and previews the route table without applying it. |
-| `register --project shop --domain shop.example.com --upstream shop-web:3000` | Creates the route or switches its upstream. |
-| `status --domain shop.example.com` | Checks the certificate served locally for that name. |
-| `remove --project shop --domain shop.example.com` | Removes the route and leaves the app and certificate state in place. |
-
-To see where requests go, list the active routes. With only the shop registered, the response looks like this.
+A project owns one hostname. Registering another for that project replaces its old route. Other projects cannot claim the name while the route exists.
 
 ```sh
 docker exec forj-ingress ingress list
 # [{"project":"shop","domain":"shop.example.com","upstream":"shop-web:3000"}]
 ```
 
-Disconnect the proxy from a project's network only after removing all its routes. If you recreate the proxy, reuse the data volume and reconnect each network.
+To switch to a running container named `shop-next`, connect it with a new alias and preview the change. Keep the old app running until `drain` succeeds.
 
-Ingress expects direct client connections. It replaces incoming forwarding headers with the peer address and request details. Docker's embedded DNS resolves the upstream aliases.
+```sh
+docker network connect --alias shop-v2 shop-ingress shop-next
+docker exec forj-ingress ingress check --project shop \
+  --domain shop.example.com --upstream shop-v2:3000
+```
+
+Confirm that the preview points to `shop-v2:3000`. Then switch the route and wait for active requests.
+
+```sh
+docker exec forj-ingress ingress register --project shop \
+  --domain shop.example.com --upstream shop-v2:3000 &&
+  docker exec forj-ingress ingress drain --domain shop.example.com
+```
+
+Active requests finish on the old upstream. Both `drain` and shutdown allow 30 seconds for HTTP requests to finish. WebSockets must reconnect after a restart.
+
+<details>
+<summary>Health checks, route removal and proxy replacement</summary>
+
+Run `docker exec forj-ingress ingress health` to check that the proxy has an active configuration. Management commands require trusted Docker access.
+
+Remove a project's routes before disconnecting its network. Removing a route leaves the app and certificate state in place.
+
+```sh
+docker exec forj-ingress ingress remove --project shop --domain shop.example.com &&
+  docker network disconnect shop-ingress forj-ingress
+```
+
+When recreating the proxy, reuse its data volume and reconnect each network. Ingress uses Docker DNS to resolve aliases. It expects direct client connections and replaces incoming forwarding headers with the peer address and request details.
+
+</details>
 
 ### HTTPS on the host
 
-Both Go images use [CertMagic](https://github.com/caddyserver/certmagic) to obtain and renew Let's Encrypt certificates. The default needs no configuration file. To use Cloudflare DNS validation, select a challenge type or supply a certificate, see [Configure HTTPS on the Docker host](docs/https.md). Every app keeps the same registration command.
+Both Go images use [CertMagic](https://github.com/caddyserver/certmagic) to issue and renew certificates. Default HTTPS needs no configuration file. [Configure the host](docs/https.md) to choose a challenge, use Cloudflare DNS or supply your own certificate.
 
-**Upgrading an earlier Go preview?** CertMagic stores keys and certificates under `/data/certmagic`. The first switch from `/data/go-acme` needs new orders. [Plan the cutover](docs/migrate-nginx.md#update-an-existing-go-image) before replacing your proxy.
+If you used an earlier Go preview, switching from `/data/go-acme` to `/data/certmagic` requires new certificate orders. [Plan the cutover](docs/migrate-nginx.md#update-an-existing-go-image).
 
-## Try native Go
+## Choose an image
 
-From the repository root on the deployment host, run the command for the image you want.
+| Image | Docker build | GoForj CLI | Traffic |
+|---|---|---|---|
+| Standard Go | Default | Default on new hosts | HTTP, HTTPS, WebSockets, TCP, UDP |
+| [Pooled Go](#pooled-http11) | --target pooled | --ingress pooled | Same protocols, with HTTP/1.1 limits |
+| [NGINX v0.1.0](https://github.com/goforj/ingress/releases/tag/v0.1.0) | Release archive | Existing hosts | HTTP, HTTPS, WebSockets |
 
-```sh
-docker build --target native -t forj-ingress:go .
-docker build --target pooled -t forj-ingress:pooled .
-```
+**Existing hosts keep their proxy.** An NGINX v0.1.0 reload can interrupt requests, including POSTs. [Plan a host-wide migration](docs/migrate-nginx.md) before switching to Go.
 
-For standalone Docker on a fresh host, replace the image in [step 2](#2-start-the-shared-proxy) with your chosen tag. For raw ports, use the [TCP and UDP example](#forward-tcp-and-udp) instead.
+<details>
+<summary>Require a specific engine or supply your own image</summary>
 
-Active requests finish on their original upstream after a route change. Run `docker exec forj-ingress ingress drain --domain shop.example.com` to wait up to 30 seconds for the previous upstream's requests to finish. Shutdown allows 30 seconds for HTTP requests. WebSockets must reconnect after a restart.
+Use `--ingress native` or `--ingress pooled` to require that engine. If a different one already serves the host, the CLI stops the deployment and leaves the running proxy in place.
+
+To use a trusted Go image already on a fresh host, set `FORJ_INGRESS_IMAGE` for the first deployment and omit `--ingress`. This bypasses the verified build. For NGINX compatibility testing, build this checkout with `--target nginx`.
+
+</details>
 
 ### Pooled HTTP/1.1
 
-The pooled image reuses buffers and upstream connections. It accepts GET, HEAD, POST, PUT, PATCH, DELETE, and OPTIONS on the pooled path. Other HTTP/1.1 methods receive 405. The listener accepts up to 2,048 concurrent connections. A route can open up to 2,048 upstream connections on demand. When all are busy, a request waits up to 250 ms for a connection before returning HTTP 502. HTTP/2 and protocol upgrades use Go's standard reverse proxy.
+The pooled build reuses buffers and upstream connections. HTTP/2 and protocol upgrades use Go's standard reverse proxy. [Compare the two Go images](bench/README.md#compare-the-two-go-images).
 
-Earlier builds allowed 1,024 upstream connections per route. A repeat `forj deploy` reuses the installed proxy. [Update the pooled image](docs/migrate-nginx.md#update-an-existing-go-image) during maintenance to pick up the higher limit.
+- The pooled path accepts GET, HEAD, POST, PUT, PATCH, DELETE and OPTIONS. Other HTTP/1.1 methods return 405.
+- The listener accepts 2,048 concurrent connections. Each route can open 2,048 upstream connections. When all are busy, a request waits up to 250 ms before returning 502.
+- Earlier builds limited each route to 1,024 upstream connections. [Update the image](docs/migrate-nginx.md#update-an-existing-go-image) during maintenance to raise the limit.
 
-### Deploy with GoForj
-
-With the [GoForj Compose preview](https://github.com/goforj/goforj/pull/453), run this from your project checkout to serve HTTPS on a fresh Docker host.
+To try the pooled listener, build this image and use `forj-ingress:pooled` in [step 2](#2-start-the-shared-proxy).
 
 ```sh
-forj deploy --host deploy@shop.example.com --domain shop.example.com
-forj deploy:status
+docker build --target pooled -t forj-ingress:pooled .
 ```
 
-On a fresh host, the CLI verifies the pinned source and builds standard Go Ingress. Later deployments reuse the shared proxy. Use `--ingress native` to require standard Go or `--ingress pooled` to select the [pooled HTTP/1.1 build](#pooled-http11). If another engine already serves the host, an explicit choice stops the deployment and leaves that proxy running.
+## Forward TCP and UDP
 
-To supply your own trusted Go image on a fresh host, omit `--ingress` and set `FORJ_INGRESS_IMAGE` to an image already on that host. This bypasses the verified build.
+Both Go builds forward raw IPv4 traffic. **The app handles encryption and authentication.** TCP ports 80, 443 and 18081 are reserved.
 
-If your app also listens on port 7000, publish TCP and UDP on port 9000 with a separate project proxy.
+With the [GoForj CLI preview](#deploy-with-goforj), publish port 9000 for an app that listens on 7000.
 
 ```sh
 forj deploy --publish 9000:7000/tcp --publish 9000:7000/udp
 ```
 
-The ports bind to all IPv4 interfaces by default. Run `forj deploy --publish none` to close them while keeping HTTPS. Use `forj deploy:unroute` to withdraw only HTTPS.
-
-## Forward TCP and UDP
-
-Both Go images can route raw IPv4 traffic by protocol and port. The app handles encryption and authentication. Ingress reserves TCP ports 80, 443, and 18081.
+These ports bind to **all IPv4 interfaces** by default. Run `forj deploy --publish none` to close them and keep HTTPS. Use `forj deploy:unroute` to withdraw only HTTPS.
 
 ### Give an app its own ports
 
-Use a separate container when a project needs to add or remove ports independently of the host's HTTPS proxy. This example forwards TCP and UDP on port 9000 to a game server listening on port 7000. Start the game server on the Docker network `game` with the alias `game-server` first.
+For standalone Docker, use a separate proxy to change ports independently of HTTPS. Start the game server on the `game` network with the alias `game-server` first.
 
 ```sh
 docker run -d --name game-ports --network game --read-only \
@@ -191,38 +189,45 @@ docker run -d --name game-ports --network game --read-only \
 docker exec game-ports ingress health
 ```
 
-On each start, Ingress checks the TCP connection and resolves the UDP destination. Test UDP with a real client. This mode needs no certificates or data volume. To change ports, recreate just this container with the new map. For live route updates, use the shared proxy below.
+This proxy needs no certificate or volume. It checks TCP connectivity and resolves the UDP address at startup. Test UDP with a real client. Recreate only this container to change its ports.
 
 ### Share listeners with HTTPS
 
-Publish only the ports you intend to expose. On a fresh host, this example starts one proxy for HTTPS and both protocols on port 9000. Adding host ports later requires recreating the container.
+<details>
+<summary>Route HTTPS, TCP and UDP through one container</summary>
+
+Publish only the ports you need. Adding ports later requires recreating the proxy. On a fresh host, replace [step 2](#2-start-the-shared-proxy) with this command.
 
 ```sh
 docker run -d --name forj-ingress --restart unless-stopped --stop-timeout 35 \
-  --label dev.goforj.proxy=go-v1 -v forj-ingress-data:/data \
+  -v forj-ingress-data:/data -v /etc/forj:/etc/forj:ro \
   -p 80:80 -p 443:443 -p 9000:9000/tcp -p 9000:9000/udp \
   forj-ingress:go
 ```
 
-Connect the proxy and the game server to a shared network as in [step 3](#3-connect-the-app). Use the alias `game-server` for the app. If it listens on both protocols at port 7000, register each listener separately.
+[Connect the app](#3-connect-the-app) with the alias `game-server`. Register each listener separately.
 
 ```sh
-docker exec forj-ingress ingress register --project game --listen tcp:9000 --upstream game-server:7000
-docker exec forj-ingress ingress register --project game --listen udp:9000 --upstream game-server:7000
-docker exec forj-ingress ingress list
+docker exec forj-ingress ingress register --project game \
+  --listen tcp:9000 --upstream game-server:7000
+docker exec forj-ingress ingress register --project game \
+  --listen udp:9000 --upstream game-server:7000
 ```
 
-Repeat `register` with a new upstream to switch traffic. Established TCP streams stay on their original upstream. UDP drops old associations on a switch. Each UDP listener supports 1,024 active client addresses and expires idle associations after five seconds. UDP registration checks address resolution. Verify packet delivery with a real client.
+Register a different upstream to switch traffic. Established TCP streams stay on the old upstream. UDP drops old associations. Each UDP listener tracks up to 1,024 client addresses and expires idle associations after five seconds.
 
-A project can own multiple listeners alongside its hostname. To remove only the UDP listener, run the following command.
+Remove one listener without changing the others.
 
 ```sh
 docker exec forj-ingress ingress remove --project game --listen udp:9000
 ```
 
-### Manage listeners from a deployment script
+</details>
 
-On a shared proxy, supply the complete set of listeners for a project. Preview the route table with `check` before applying it.
+<details>
+<summary>Manage listeners from a deployment script</summary>
+
+Supply the complete set of managed listeners for the project. Preview the route table with `check` before applying it.
 
 ```sh
 listeners='{"tcp:9000":"game-server:7000","udp:9000":"game-server:7000"}'
@@ -230,49 +235,56 @@ docker exec forj-ingress ingress check --project game --listeners "$listeners" &
   docker exec forj-ingress ingress register --project game --listeners "$listeners"
 ```
 
-Each registration replaces the project's previous managed set. An empty object removes that set. Manually registered listeners keep their ports, so a conflict with one of them fails the update. The project's HTTPS route stays in place.
+Each registration replaces the previous managed set. An empty object removes that set. A conflict with a manual listener fails the update. The project's HTTPS route stays in place.
+
+</details>
 
 ## Benchmarks
 
-The **pooled Go preview**, Traefik 3.8.3, Caddy 2.11.9, and NGINX 1.30.9 ran one at a time on the same Linux host. Each proxy had two CPUs and the same backend. The client checked each reply before sending the next request.
+The [throughput tests](#native-go-preview) ran the **pooled Go preview**, Traefik 3.8.3, Caddy 2.11.9 and NGINX 1.30.9 one at a time on the same Linux host. Each proxy had two CPUs and the same backend. The client checked every response.
 
-Rates, p99 latency and CPU time are medians across trials. Peak memory is the highest sample across trials. Each chart column starts at zero and uses its own scale. These short runs measure [specific workloads](bench/README.md#interpret-the-numbers).
+Rates, p99 latency and CPU time are medians. Peak memory is the highest sample. Each bar starts at zero and scales to the largest value in its column. [How to read the results](bench/README.md#interpret-the-numbers)
 
 <!-- benchmarks:start -->
 
+### Two apps on one host
+
+Standard Go served **2,711,000 requests with no misses or retries** across three tests. We deployed one app, rejected a release that failed to start and rolled back while a second app kept serving.
+
 <details>
-<summary>Standard and pooled Go with a supplied certificate</summary>
+<summary>Missed requests during deployment, rising traffic and a slow upstream</summary>
 
-The [Go preview at `5e4b500`](https://github.com/goforj/ingress/commit/5e4b50079f418e4969d5f5e1b693a10bdd039f21) ran once per build. In each run, all four proxies served the same PEM certificate. The measurements exclude certificate issuance and renewal.
+The ramp reached 20,000 requests per second. The slow app held about 1,600 requests open. Misses include requests the client could not send.
 
-| Median rate | GoForj | Traefik | Caddy | NGINX |
-|---|---:|---:|---:|---:|
-| HTTPS requests/s, standard | 57,570 | 50,093 | 38,166 | 115,717 |
-| HTTPS requests/s, pooled | 114,714 | 49,823 | 37,681 | 114,676 |
-| New TLS connections/s, standard | 7,516 | 6,621 | 6,442 | 5,887 |
-| New TLS connections/s, pooled | 8,066 | 6,654 | 6,446 | 5,901 |
+| Image | Deploy | Ramp | Slow app |
+|---|---:|---:|---:|
+| Go native | 0 | 0 | 0 |
+| Go pooled | 0 | 0 | 27,943 |
+| Traefik | N/A | 0 | 556,603 |
+| Caddy | N/A | 0 | 0 |
+| NGINX | 4 | 63,957 | 0 |
 
-Each proxy ran 2 trials per workload. The HTTPS test reused 512 connections for 5 seconds. The second test opened 15,000 fresh TLS connections with 16 clients. All trials finished without errors.
+N/A marks static routes. Traefik reached its 256 MiB memory limit in the slow test. NGINX used the v0.1.0 release.
 
-[Standard results](bench/records/certmagic-native/report.md) · [Pooled results](bench/records/certmagic-pooled/report.md) · [Latency, CPU and memory comparison](bench/records/certmagic-pooled/comparison.md)
+In [follow-up tests](bench/observations/forj-deploy-856b4f73/report.md), the CLI selected standard Go on a fresh host and verified all 1,055,000 requests during deployment. The updated pooled build verified all 681,000 requests with the slow app. The table shows the original runs.
+
+[Latency and memory](bench/observations/forj-deploy-7cd30aa/report.md) · [Run the test](bench/deploy/README.md)
 
 </details>
 
 ### Mixed API and persistent HTTPS
 
-The mixed API test used 128 clients cycling through two GETs, a 4 KiB POST and a request for a missing resource. The HTTPS test used 512 clients fetching 1 KiB responses over persistent TLS 1.3 connections. Both used HTTP/1.1. The [two 5-second trials](bench/records/tls-api-stable/report.md) ran in opposite proxy orders.
-
-![Requests per second for mixed API and persistent HTTPS. The fastest rate in each row is bold.](docs/images/requests.svg)
-
-With 128 API clients, GoForj served the most requests per second and used the least CPU time per request. NGINX had the lowest p99 latency and peak memory.
+With 128 API clients, pooled GoForj led on throughput and used the least CPU per request. NGINX had the lowest p99 latency and peak memory. Their persistent HTTPS rates were within 0.4% of each other.
 
 <picture>
   <source media="(max-width: 600px)" srcset="docs/images/mixed-api-compact.svg">
-  <img src="docs/images/mixed-api.svg" alt="Mixed API latency, CPU time and memory for pooled GoForj, Traefik, Caddy and NGINX. The tables below give all the values.">
+  <img src="docs/images/mixed-api.svg" alt="Mixed API results for pooled GoForj, Traefik, Caddy and NGINX. Lower values are better. Exact values follow in the tables.">
 </picture>
 
 <details>
-<summary>Rates, latency, CPU and peak memory</summary>
+<summary>API and HTTPS rates, latency, CPU and memory</summary>
+
+Each API client cycled through two GETs, a 4 KiB POST and a missing resource. The HTTPS test used 512 clients fetching 1 KiB responses over persistent TLS 1.3 connections. Both used HTTP/1.1. The [two 5-second trials](bench/records/tls-api-stable/report.md) reversed the proxy order. [Compact rate table](docs/images/requests.svg)
 
 | Requests/s | GoForj | Traefik | Caddy | NGINX |
 |---|---:|---:|---:|---:|
@@ -298,14 +310,14 @@ With 128 API clients, GoForj served the most requests per second and used the le
 
 ### HTTP redirects with the pooled listener
 
-NGINX led at [4 clients](bench/records/redirect-4-stable/comparison.md). GoForj served the most redirects per second at [64 clients](bench/records/redirect-64-stable/comparison.md) and [512 clients](bench/records/redirect-512-stable/comparison.md).
+NGINX led at [4 clients](bench/records/redirect-4-stable/comparison.md). GoForj led at [64 clients](bench/records/redirect-64-stable/comparison.md) and [512 clients](bench/records/redirect-512-stable/comparison.md).
 
-![Redirects per second with 4, 64 and 512 persistent clients. The fastest rate in each row is bold.](docs/images/redirects.svg)
-
-The [shared worker comparisons](bench/README.md#shared-redirect-workers) used two four-second trials at four clients and four eight-second trials at each higher count. The client checked the HTTPS destination and status code for every GET. Traefik returned 301 and the other proxies returned 308.
+![Verified HTTP redirects per second for each proxy at 4, 64 and 512 clients. Bold marks the highest rate.](docs/images/redirects.svg)
 
 <details>
-<summary>Rates, latency, CPU and peak memory</summary>
+<summary>Redirect rates, latency, CPU and memory</summary>
+
+The [redirect tests](bench/README.md#shared-redirect-workers) ran two four-second trials at four clients and four eight-second trials at each higher count. The client checked each destination and status code. Traefik returned 301 and the others returned 308.
 
 | Redirects/s | GoForj | Traefik | Caddy | NGINX |
 |---|---:|---:|---:|---:|
@@ -335,14 +347,17 @@ The [shared worker comparisons](bench/README.md#shared-redirect-workers) used tw
 
 ### Complete workload sweep
 
-The [pooled build at `486fcca`](https://github.com/goforj/ingress/commit/486fccaabb65c4ecd4469b97a4a3f2bd06413183) passed 10 of 10 workloads. This [separate run](bench/observations/pooled-sweep-486fcca/report.md) used 4 trials per proxy, alternating proxy order. Rates are medians. The last row counts connections that still responded after the idle interval.
+The [pooled build](https://github.com/goforj/ingress/commit/486fccaabb65c4ecd4469b97a4a3f2bd06413183) passed 10 of 10 workloads in a [separate run](bench/observations/pooled-sweep-486fcca/report.md) with 4 trials per proxy. Bold marks the highest rate in each row. The last row counts connections that still responded after the idle interval.
 
-![Verified operations per second and idle connection counts across all ten workloads.](docs/images/workloads.svg)
+<picture>
+  <source media="(max-width: 600px)" srcset="docs/images/workloads-compact.svg">
+  <img src="docs/images/workloads.svg" alt="Verified operations per second and idle connections for GoForj, Traefik, Caddy and NGINX across ten workloads.">
+</picture>
 
-Stock Caddy has no raw TCP or UDP listener. **FAIL** means at least one trial failed verification. [TCP and UDP by client count](bench/README.md#tcp-and-udp-by-client-count) · [Error counts](bench/observations/pooled-sweep-486fcca/report.md#total-errors) · [Samples](bench/observations/pooled-sweep-486fcca/samples.jsonl) · [CSV](bench/observations/pooled-sweep-486fcca/results.csv)
+N/A means stock Caddy lacks a TCP or UDP listener. FAIL means at least one trial failed verification.
 
 <details>
-<summary>Workload sizes and all values</summary>
+<summary>Workload sizes, results and raw samples</summary>
 
 | Operations/s | GoForj | Traefik | Caddy | NGINX |
 |---|---:|---:|---:|---:|
@@ -357,46 +372,46 @@ Stock Caddy has no raw TCP or UDP listener. **FAIL** means at least one trial fa
 | UDP echoes | 211,941 | FAIL | N/A | 193,821 |
 | Idle connections (count) | 10,000 | 10,000 | N/A | 10,000 |
 
+[TCP and UDP by client count](bench/README.md#tcp-and-udp-by-client-count) · [Error counts](bench/observations/pooled-sweep-486fcca/report.md#total-errors) · [Samples](bench/observations/pooled-sweep-486fcca/samples.jsonl) · [CSV](bench/observations/pooled-sweep-486fcca/results.csv)
+
 </details>
 
-### Two apps on one host
+<details>
+<summary>Standard and pooled Go with a supplied certificate</summary>
 
-Standard Go Ingress completed all **2,711,000 requests with no retries**. We updated one app, rejected an unhealthy release and rolled back while the second app kept serving.
+Both [Go builds](https://github.com/goforj/ingress/commit/5e4b50079f418e4969d5f5e1b693a10bdd039f21), Traefik, Caddy and NGINX served the same PEM certificate. The measurements exclude issuance and renewal.
 
-**Missed requests** include requests the client could not send. The ramp reached 20,000 requests/sec. The slow app held about 1,600 requests open.
+| Median rate | GoForj | Traefik | Caddy | NGINX |
+|---|---:|---:|---:|---:|
+| HTTPS requests/s, standard | 57,570 | 50,093 | 38,166 | 115,717 |
+| HTTPS requests/s, pooled | 114,714 | 49,823 | 37,681 | 114,676 |
+| New TLS connections/s, standard | 7,516 | 6,621 | 6,442 | 5,887 |
+| New TLS connections/s, pooled | 8,066 | 6,654 | 6,446 | 5,901 |
 
-| Image | Deploy | Ramp | Slow app |
-|---|---:|---:|---:|
-| Go native | 0 | 0 | 0 |
-| Go pooled | 0 | 0 | 27,943 |
-| Traefik | N/A | 0 | 556,603 |
-| Caddy | N/A | 0 | 0 |
-| NGINX | 4 | 63,957 | 0 |
+The tests reused 512 connections for 5 seconds or opened 15,000 new connections with 16 clients. Each proxy passed 2 trials per workload.
 
-Traefik reached the 256 MiB memory limit in the slow test. N/A means the proxy had static routes during the comparison. NGINX used the v0.1.0 release.
+[Standard results](bench/records/certmagic-native/report.md) · [Pooled results](bench/records/certmagic-pooled/report.md) · [Latency, CPU and memory comparison](bench/records/certmagic-pooled/comparison.md)
 
-In [follow-up tests](bench/observations/forj-deploy-856b4f73/report.md), the new Go default verified all 1,055,000 requests during deployment. The updated pooled build verified all 681,000 requests in the slow-app test. The table above preserves the original five-image comparison.
-
-[See latency and memory](bench/observations/forj-deploy-7cd30aa/report.md) · [Run the test](bench/deploy/README.md)
+</details>
 
 <!-- benchmarks:end -->
 
 ### Sustained traffic
 
-In a [22-hour run](bench/soaks/validated-22h/report.md) of the shared proxy, standard Go Ingress handled **5,356,611 exchanges with zero traffic errors**. It switched backends 264 times and renewed a short-lived certificate 131 times through a private issuer.
-
-The clients sent traffic at fixed rates and skipped ticks when a reply ran late. Standard Go completed 99.952% of its schedule. All five proxies finished without traffic errors. The chart shows anonymous memory sampled once a minute.
+In [22 hours](bench/soaks/validated-22h/report.md), standard Go handled **5,356,611 exchanges with zero traffic errors**, switched backends 264 times and renewed a short-lived certificate 131 times through a private issuer.
 
 <picture>
-  <source media="(max-width: 600px)" srcset="bench/soaks/validated-22h/memory-compact.svg">
-  <img src="bench/soaks/validated-22h/memory.svg" alt="Memory samples for both Go builds, Traefik, Caddy and NGINX over 22 hours. Standard Go peaked at 11.74 MiB.">
+  <source media="(max-width: 600px)" srcset="docs/images/memory-compact.svg">
+  <img src="docs/images/memory.svg" alt="Anonymous memory over 22 hours for both Go builds, Traefik, Caddy and NGINX. Standard Go peaked at 11.74 MiB.">
 </picture>
 
-[CLI images tested for four hours](bench/soaks/cli-55c7aad-4h/report.md) · [Earlier client errors](bench/observations/initial-23h/report.md) · [Run the test](bench/README.md#run-a-soak-test)
+All five proxies finished without traffic errors. The clients skipped scheduled requests when a previous reply ran late. Standard Go completed 99.952% of its schedule.
+
+[Four-hour CLI test](bench/soaks/cli-55c7aad-4h/report.md) · [Earlier errors](bench/observations/initial-23h/report.md) · [Run a soak test](bench/README.md#run-a-soak-test)
 
 ### Run the comparison
 
-Replace `docker@lab` with your [Linux Docker host](bench/README.md#set-up-the-lab). These commands reproduce the chart workloads. The runner prints all four proxies side by side and saves the results in Markdown and CSV.
+Replace `docker@lab` with a [Linux Docker host](bench/README.md#set-up-the-lab). These commands repeat the featured workloads and save results for all four proxies in Markdown and CSV.
 
 ```sh
 ./bench/run --host docker@lab --pooled --cases http --clients 512 --seconds 8 --repeat 4
@@ -405,53 +420,26 @@ Replace `docker@lab` with your [Linux Docker host](bench/README.md#set-up-the-la
   --cases tls api upload download events churn http tcp udp hold
 ```
 
-To exercise route changes and certificate renewal over several hours, run the [mixed traffic soak test](bench/README.md#run-a-soak-test).
-
-### 2,000 active HTTPS clients
-
-In an [earlier test](bench/observations/tls2k-busy/report.md), the pooled listener rejected requests when all 1,024 upstream connections were busy. It now waits up to 250 ms for a connection. All four proxies completed the [two 15-second follow-up trials](bench/records/tls2k-wait/report.md) with zero errors.
-
-### Earlier experiments
-
-<details>
-<summary>Implementation changes and their measurements</summary>
-
-| Question | Recorded evidence |
-|---|---|
-| How did the first four-proxy run compare? | [Original report and image digests](bench/observations/four-proxy/report.md) |
-| Why keep 128 idle connections per route in native Go? | [Burst latency, shared-host costs and the four-proxy comparison](bench/experiments/README.md#idle-connections-in-native-go) |
-| Why use an 8 KiB upstream buffer? | [Throughput and latency](bench/records/forward-8k/comparison.md) and [write counts](bench/records/api-writes-8k/comparison.md) |
-| How does handing off a buffered response affect large downloads? | [Response buffer comparison](bench/records/response-swap/comparison.md) |
-| How did recycling TLS writers affect memory? | [Buffer reuse comparison](bench/records/https-memory-reuse/comparison.md) |
-| Why keep a separate streaming path? | [Download throughput with the discarded direct forwarding experiment](bench/records/response-direct/comparison.md) |
-| What changed when GoForj skipped unnecessary header cleanup? | [Mixed API and persistent HTTPS](bench/records/headers-after/comparison.md) |
-| How does the pooled Go image compare with NGINX? | [HTTPS, API, transfers, events, and fresh TLS connections](bench/records/pooled-native-clean/report.md) |
-| How does the standard Go image handle raw connections? | [HTTP redirects, TCP, 10,000 idle connections, and UDP](bench/records/native-transport/report.md) |
-| What changed when we reused the hostname and IP buffer? | [Allocations and garbage collection](bench/records/pooled-profile-after/comparison.md) |
-| How do idle connections affect memory use? | [TCP buffer comparison](bench/records/tcp-pooled/comparison.md) |
-
-</details>
+[Benchmark guide](bench/README.md) · [Earlier experiments](bench/README.md#earlier-experiments)
 
 ## Test from source
 
-Run the same module checks and benchmark replay as CI with Go 1.26 or later, a C compiler for the race detector, and Python 3.10 or later. These checks require no Docker host. CertMagic and its ACME client require Go 1.26 for both Go images.
+Run the race tests, vet and benchmark replay with Go 1.26 or later, a C compiler and Python 3.10 or later. These checks run without Docker.
 
 ```sh
 ./bench/verify
 ```
 
-To test automatic HTTPS, HTTP-01, TLS-ALPN-01 and certificate rotation, build the default image and run the smoke test with OpenSSL installed. It uses a private ACME server on a temporary Docker network and publishes no host ports.
+### Try native Go
+
+On a Linux Docker host with Go and OpenSSL, test HTTPS and raw ports privately. The HTTPS test uses a temporary ACME server for HTTP-01, TLS-ALPN-01 and certificate rotation. It publishes no host ports.
 
 ```sh
 docker build -t forj-ingress:dev .
 ./smoke.sh forj-ingress:dev
+./bench/smoke-ports forj-ingress:dev
 ```
 
-For a [locally built Go image](#try-native-go), run these checks on a Linux Docker host with Go and OpenSSL. Set `TEST_RENEWAL=1` on the HTTPS command to wait for a five-minute certificate to renew.
-
-```sh
-./smoke.sh forj-ingress:pooled
-./bench/smoke-ports forj-ingress:pooled
-```
+For the pooled build, add `--target pooled` to the build command. Set `TEST_RENEWAL=1` on the HTTPS test to wait for a five-minute certificate to renew.
 
 [MIT license](LICENSE)

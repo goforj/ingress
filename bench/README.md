@@ -379,6 +379,24 @@ Measure the pooled HTTP/1.1 redirect handler without client or network overhead.
 GOWORK="$PWD/pooled.work" go test -tags pooled -overlay=pooled/overlay.json -run '^TestPooledRedirects$' -bench '^BenchmarkPooledRedirect$' -benchmem -count=3 .
 ```
 
+## Earlier experiments
+
+In a [test with 2,000 active HTTPS clients](observations/tls2k-busy/report.md), the pooled listener rejected requests when all 1,024 upstream connections were busy. It now waits up to 250 ms for a connection. All four proxies completed the [two 15-second follow-up trials](records/tls2k-wait/report.md) with zero errors.
+
+| Question | Recorded evidence |
+|---|---|
+| How did the first four-proxy run compare? | [Original report and image digests](observations/four-proxy/report.md) |
+| Why keep 128 idle connections per route in native Go? | [Burst latency, shared-host costs and the four-proxy comparison](experiments/README.md#idle-connections-in-native-go) |
+| Why use an 8 KiB upstream buffer? | [Throughput and latency](records/forward-8k/comparison.md) and [write counts](records/api-writes-8k/comparison.md) |
+| How does handing off a buffered response affect large downloads? | [Response buffer comparison](records/response-swap/comparison.md) |
+| How did recycling TLS writers affect memory? | [Buffer reuse comparison](records/https-memory-reuse/comparison.md) |
+| Why keep a separate streaming path? | [Download throughput with the discarded direct forwarding experiment](records/response-direct/comparison.md) |
+| What changed when GoForj skipped unnecessary header cleanup? | [Mixed API and persistent HTTPS](records/headers-after/comparison.md) |
+| How does the pooled Go image compare with NGINX? | [HTTPS, API, transfers, events, and fresh TLS connections](records/pooled-native-clean/report.md) |
+| How does the standard Go image handle raw connections? | [HTTP redirects, TCP, 10,000 idle connections, and UDP](records/native-transport/report.md) |
+| What changed when we reused the hostname and IP buffer? | [Allocations and garbage collection](records/pooled-profile-after/comparison.md) |
+| How do idle connections affect memory use? | [TCP buffer comparison](records/tcp-pooled/comparison.md) |
+
 ## Keep or replay a run
 
 The runner prints a new directory under `bench/results/` for every load test. Git ignores these directories. The runner saves the commit, local change flag, compiler, binary hash, workload hash, image digest and settings in `plan.json`. It appends host metadata and completed trials to `samples.jsonl` as the run progresses. Keep both files. You can rebuild the CSV and Markdown offline with Python alone.
@@ -414,7 +432,7 @@ To share a complete run that failed verification, copy its `plan.json` and `samp
 
 Run `python3 bench/readme.py` from the repository root. It rebuilds the [README comparisons](../README.md#benchmarks), the [Go image](#compare-the-two-go-images) and [TCP and UDP](#tcp-and-udp-by-client-count) tables in this guide, and the SVG charts in `docs/images/`. The charts use the [512-client redirects](records/redirect-512-stable/report.md) and the [API and HTTPS trials](records/tls-api-stable/report.md). Each workload or metric has a linear scale from zero to its largest value. The bar lengths use unrounded measurements.
 
-The compact tables keep all four proxies visible on phones. Bold numbers mark the highest displayed count in each row, including ties. Expand the results below a table to copy the values as text.
+The workload table shows the recorded client counts on desktop. Compact tables keep all four proxies visible on phones. Bold numbers mark the highest displayed count in each row, including ties. Expand the results below a table to copy the values as text.
 
 When updating the comparison, select complete, verified runs in [readme.py](readme.py). Use the same host, pooled image, workload and control images for the featured results. The [full sweep](observations/pooled-sweep-486fcca/report.md) stays separate so readers can also inspect failed or unsupported cases. Run `python3 -B -m unittest discover -s bench` to check the tables and charts against the saved trials.
 

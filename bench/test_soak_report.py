@@ -158,8 +158,8 @@ class SoakReplay(unittest.TestCase):
         for line in lines:
             points = line.attrib["points"].split()
             self.assertEqual(len(points), 16)
-            self.assertEqual(points[0], "124.7,363.4")
-            self.assertEqual(points[-1], "930.0,174.4")
+            self.assertEqual(points[0], "112.8,282.2")
+            self.assertEqual(points[-1], "934.0,135.2")
 
     def test_compact_memory_matches_the_report_for_each_proxy(self):
         for i, row in enumerate(self.rows):

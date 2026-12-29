@@ -35,7 +35,8 @@ class Charts(unittest.TestCase):
 
     def test_headline_uses_the_same_build_as_the_chart(self):
         _, groups, redirects = readme.confirmations()
-        summary = readme.README.read_text().split("## Choose an image")[0]
+        summary = readme.README.read_text().split("## Deploy with GoForj")[0]
+        self.assertIn("(#pooled-http11)", summary)
         peak = report.cell(redirects[-1][1]["http", "go"], "rate")
         self.assertIn(f"{peak} HTTP redirects per second", summary)
         go = report.measurement(groups["tls", "go"], "rate")
@@ -131,9 +132,14 @@ class Charts(unittest.TestCase):
             ("requests", "Requests/s", 2),
             ("redirects", "Redirects/s", 3),
             ("workloads", "Operations/s", 10),
+            ("workloads-compact", "Operations/s", 10),
         ):
             with self.subTest(table=name):
-                self.assertIn(f"(docs/images/{name}.svg)", section)
+                if name.startswith("workloads"):
+                    attribute = "srcset" if name.endswith("-compact") else "src"
+                    self.assertIn(f'{attribute}="docs/images/{name}.svg"', section)
+                else:
+                    self.assertIn(f"(docs/images/{name}.svg)", section)
                 data = section.split(f"| {heading} |", 1)[1].splitlines()[2 : 2 + count]
                 svg = ElementTree.fromstring(tables[readme.IMAGES / f"{name}.svg"])
                 self.assertEqual(svg.attrib["role"], "img")
@@ -152,6 +158,21 @@ class Charts(unittest.TestCase):
                     self.assertEqual([item.findtext("{*}text") for item in row], values)
                     for key, value in zip(NAMES.values(), values, strict=True):
                         self.assertIn(f"{key} {value}", svg.findtext("{*}desc"))
+
+    def test_client_counts_follow_the_workload_order(self):
+        _, tables = readme.snapshot(*readme.confirmations())
+        plan, _, _ = report.load(readme.ROOT / readme.SWEEP)
+        modes = ("tls", "api", "upload", "download", "events", "churn", "http", "tcp", "udp", "hold")
+        counts = [f"{plan['cases'][mode]:,}" for mode in modes]
+        wide = ElementTree.fromstring(tables[readme.IMAGES / "workloads.svg"])
+        phone = ElementTree.fromstring(tables[readme.IMAGES / "workloads-compact.svg"])
+        selector = "{*}text[@class='clients']"
+        self.assertEqual([t.text for t in wide.findall(selector)], ["Clients", *counts])
+        self.assertFalse(phone.findall(selector))
+        for count in counts:
+            self.assertIn(f"({count} clients)", wide.findtext("{*}desc"))
+        with self.assertRaises(ValueError):
+            charts.rate_table("Rates", "Ops/s", ["API"], [["1"] * 4], clients=[])
 
     def test_rate_table_highlights_ties_and_preserves_failed_cells(self):
         svg = charts.rate_table(
@@ -242,16 +263,23 @@ class Charts(unittest.TestCase):
                     ElementTree.tostring(banner.find(path)).strip(),
                 )
 
+    def test_readme_rejects_failed_memory_runs(self):
+        with (
+            patch.object(readme.soak_report, "artifacts", return_value=({}, False)),
+            self.assertRaisesRegex(ValueError, "passing soak"),
+        ):
+            readme.artifacts()
+
     def test_memory_chart_uses_the_full_duration_and_a_shared_scale(self):
         raw = {"Native": [0] * 1380, "Pooled": [40] * 1380, "Control": [10] * 1380}
         chart = ElementTree.fromstring(charts.memory_chart(raw))
         self.assertIn("23 h", chart.findtext("{*}title"))
         labels = [
-            t.text for t in chart.findall("{*}text") if t.attrib.get("y") == "412"
+            t.text for t in chart.findall("{*}text") if t.text.endswith(" h")
         ]
         self.assertEqual(labels, ["0 h", "4 h", "8 h", "12 h", "16 h", "20 h", "23 h"])
         for line, expected in zip(
-            chart.findall(".//{*}polyline"), [376, 124, 313], strict=True
+            chart.findall(".//{*}polyline"), [292, 96, 243], strict=True
         ):
             points = line.attrib["points"].split()
             self.assertEqual(len(points), 1380)
