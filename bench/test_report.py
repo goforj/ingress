@@ -142,6 +142,24 @@ class Reports(unittest.TestCase):
             )
             self.assertEqual(any("redirections" in a for a in args), native)
 
+    def test_default_runtime_report(self):
+        folder = self.sample()
+        path = folder / "plan.json"
+        plan = json.loads(path.read_text())
+        plan.update(
+            runtime="go",
+            native=True,
+            native_image="default-image",
+            controls={"nginx": "fixture", "traefik": "t", "caddy": "c"},
+        )
+        rows = report.load(folder)[2]
+        for row in rows:
+            row["cpu_seconds"] = 1
+        text = "\n".join(report.matrix(plan, rows))
+        self.assertIn("GoForj build: **default image**.", text)
+        self.assertIn("- GoForj: `default-image`", text)
+        self.assertNotIn("**standard**", text)
+
     def test_native_image_report(self):
         folder = self.sample()
         path = folder / "plan.json"
@@ -164,7 +182,7 @@ class Reports(unittest.TestCase):
             text=True,
         )
         self.assertEqual(result.returncode, 2)
-        self.assertIn("--report reads saved settings", result.stderr)
+        self.assertIn("unrecognized arguments: --pooled", result.stderr)
 
     def test_cpu_times(self):
         (self.root / "cpu.stat").write_text(
@@ -406,6 +424,8 @@ class Reports(unittest.TestCase):
             runner["package_native"](self.root, True, heap)
             with tarfile.open(self.root / "native.tar") as archive:
                 self.assertIn("bench_profile.go", archive.getnames())
+                self.assertFalse(any(name.startswith("pooled/") for name in archive.getnames()))
+                self.assertTrue(any(name.startswith("internal/transport/") for name in archive.getnames()))
                 self.assertEqual("bench_heap.go" in archive.getnames(), heap)
             row = {"mode": "http", "trial": 1, "cpu_profile": "Y3B1"}
             if heap:
