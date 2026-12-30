@@ -23,5 +23,5 @@ These were separate runs on one Linux amd64 Docker host. They cover a backward-c
 Replay the saved requests, ordered streams and receipt counts from the ingress checkout.
 
 ```sh
-python3 -B -m unittest discover -s bench -p test_deploy.py
+go -C scripts test ./internal/deploy
 ```

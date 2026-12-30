@@ -100,7 +100,7 @@ Ingress negotiates HTTP/1.1 or HTTP/2 for each TLS connection. It reuses upstrea
 
 ## Test from source
 
-Run the full checks with Go 1.27 or later, a C compiler and Python 3.10 or later. The proxy and load generator still build with Go 1.26. These checks run without Docker.
+Run the full checks with Go 1.27 or later and a C compiler. The proxy and load generator still build with Go 1.26. These checks run without Docker.
 
 ```sh
 ./bench/verify

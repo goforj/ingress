@@ -1,285 +1,123 @@
-// Command verify-release checks downloaded Docker images against a local release tag.
+// Command run benchmarks Ingress, replays saved results and verifies release images.
 package main
 
 import (
-	"archive/tar"
-	"compress/gzip"
 	"context"
-	"crypto/sha256"
-	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
 	"os/exec"
-	"path/filepath"
-	"regexp"
+	"os/signal"
 	"slices"
 	"strings"
+	"syscall"
 
+	"github.com/goforj/ingress/scripts/internal/benchmark"
+	"github.com/goforj/ingress/scripts/internal/deploy"
+	"github.com/goforj/ingress/scripts/internal/lab"
+	"github.com/goforj/ingress/scripts/internal/readme"
+	"github.com/goforj/ingress/scripts/internal/soak"
 	"goforj.dev/command"
 )
 
-// releaseTag excludes Git revision syntax from the local tag lookup.
-var releaseTag = regexp.MustCompile(`^v([0-9]+)\.([0-9]+)\.([0-9]+)$`)
+// tools documents the shorthand that keeps existing benchmark invocations valid.
+type tools struct{}
 
-// metadataLimit bounds memory used by image metadata and checksum files.
-const metadataLimit = 1 << 20
-
-// releaseCommand holds the two positional inputs for the standalone verifier.
-type releaseCommand struct {
-	Version string
-	Folder  string
+// Define gives the command list an offline example and a short live trial.
+func (*tools) Define(cmd *command.Command) {
+	cmd.Name("run").Summary("Benchmark GoForj Ingress and verify saved results")
+	cmd.Description("Benchmark is the default. Use ./bench/run benchmark --help for workload options.")
+	cmd.Example("Replay a saved run without Docker", "./bench/run --report bench/records/unified")
+	cmd.Example("Try two workloads on a Linux Docker host", "./bench/run --host docker@lab --cases tls api --seconds 5")
 }
 
-// Define documents the same positional interface as the existing verifier.
-func (c *releaseCommand) Define(cmd *command.Command) {
-	cmd.Name("verify-release").Summary("Check Linux release images against a local Git tag without loading Docker")
-	cmd.Arg(&c.Version).Required().Help("Local release tag, for example v0.3.0")
-	cmd.Arg(&c.Folder).Required().Help("Directory with the archives and SHA256SUMS")
-	cmd.Example("Verify downloaded release images", "verify-release v0.3.0 DIR")
-}
-
-// Run resolves only a local tag and prints results after every archive passes.
-func (c *releaseCommand) Run(cmd *command.Command) error {
-	if !releaseTag.MatchString(c.Version) {
-		return fmt.Errorf("expected a vMAJOR.MINOR.PATCH tag")
+// expandCases preserves space-separated workload lists while letting the command
+// library bind and validate the repeated flag. Literal arguments stay untouched.
+func expandCases(args []string) []string {
+	if !slices.Contains(args, "--cases") {
+		return args
 	}
-	resolve := exec.CommandContext(cmd.Context(), "git", "rev-parse", "--verify", "refs/tags/"+c.Version+"^{commit}")
-	resolve.Stderr = cmd.Stderr()
-	out, err := resolve.Output()
-	if err != nil {
-		return fmt.Errorf("resolve local release tag: %w", err)
-	}
-	results, err := verify(c.Folder, c.Version, strings.TrimSpace(string(out)))
-	if err != nil {
-		return err
-	}
-	for _, result := range results {
-		if _, err := fmt.Fprintln(cmd.Stdout(), result); err != nil {
-			return err
+	expanded := make([]string, 0, len(args))
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		if arg == "--" {
+			return append(expanded, args[i:]...)
 		}
-	}
-	return nil
-}
-
-// run preserves argparse's success and error exit codes while allowing captured streams.
-func run(ctx context.Context, args []string, out, errOut io.Writer) int {
-	app := command.New("verify-release")
-	app.Root(&releaseCommand{})
-	app.Streams(strings.NewReader(""), out, errOut)
-	if err := app.Run(ctx, args); err != nil {
-		_ = app.PrintError(err)
-		return 2
-	}
-	return 0
-}
-
-// main keeps process termination outside the verifier and command handler.
-func main() {
-	os.Exit(run(context.Background(), os.Args[1:], os.Stdout, os.Stderr))
-}
-
-// releaseImage describes the fixed image set required for each supported release.
-type releaseImage struct {
-	name, arch, suffix, build string
-}
-
-// releaseImages preserves v0.2.0's two builds and later releases' single build.
-func releaseImages(version string) ([]releaseImage, error) {
-	parts := releaseTag.FindStringSubmatch(version)
-	if parts == nil {
-		return nil, fmt.Errorf("release archive verification supports v0.2.0 and v0.3.0 or later")
-	}
-	major, minor := strings.TrimLeft(parts[1], "0"), strings.TrimLeft(parts[2], "0")
-	if version != "v0.2.0" && major == "" && (minor == "" || minor == "1" || minor == "2") {
-		return nil, fmt.Errorf("release archive verification supports v0.2.0 and v0.3.0 or later")
-	}
-	builds := []string{""}
-	if version == "v0.2.0" {
-		builds = []string{"native", "pooled"}
-	}
-	var images []releaseImage
-	for _, build := range builds {
-		suffix := ""
-		if build == "pooled" {
-			suffix = "-pooled"
-		}
-		for _, arch := range []string{"amd64", "arm64"} {
-			images = append(images, releaseImage{"ingress" + suffix + "-" + arch + ".tar.gz", arch, suffix, build})
-		}
-	}
-	return images, nil
-}
-
-// verify checks the entire file set and checksums before parsing image metadata.
-func verify(folder, version, revision string) ([]string, error) {
-	images, err := releaseImages(version)
-	if err != nil {
-		return nil, err
-	}
-	entries, err := os.ReadDir(folder)
-	if err != nil {
-		return nil, err
-	}
-	var unexpected []string
-	for _, entry := range entries {
-		if strings.HasSuffix(entry.Name(), ".tar.gz") && !slices.ContainsFunc(images, func(image releaseImage) bool { return image.name == entry.Name() }) {
-			unexpected = append(unexpected, entry.Name())
-		}
-	}
-	if len(unexpected) > 0 {
-		return nil, fmt.Errorf("unexpected release archives: %s", strings.Join(unexpected, ", "))
-	}
-	var checksums []string
-	for _, image := range images {
-		file, err := os.Open(filepath.Join(folder, image.name))
-		if err != nil {
-			return nil, err
-		}
-		digest := sha256.New()
-		_, err = io.Copy(digest, file)
-		closeErr := file.Close()
-		if err != nil {
-			return nil, err
-		}
-		if closeErr != nil {
-			return nil, closeErr
-		}
-		checksums = append(checksums, fmt.Sprintf("%x  %s", digest.Sum(nil), image.name))
-	}
-	file, err := os.Open(filepath.Join(folder, "SHA256SUMS"))
-	if err != nil {
-		return nil, err
-	}
-	data, err := readBounded(file)
-	_ = file.Close()
-	if err != nil {
-		return nil, err
-	}
-	lines := strings.Split(strings.TrimSuffix(string(data), "\n"), "\n")
-	for i := range lines {
-		lines[i] = strings.TrimSuffix(lines[i], "\r")
-	}
-	slices.Sort(lines)
-	slices.Sort(checksums)
-	if !slices.Equal(lines, checksums) {
-		return nil, fmt.Errorf("SHA256SUMS must match all %d release archives", len(images))
-	}
-	var results []string
-	for _, image := range images {
-		if err := verifyImage(filepath.Join(folder, image.name), image, version, revision); err != nil {
-			return nil, fmt.Errorf("%s: %w", image.name, err)
-		}
-		results = append(results, fmt.Sprintf("%s  linux/%s  ghcr.io/goforj/ingress:%s%s  %.12s", image.name, image.arch, version, image.suffix, revision))
-	}
-	return results, nil
-}
-
-// verifyImage compares Docker metadata with the locally resolved release identity.
-func verifyImage(path string, image releaseImage, version, revision string) error {
-	var manifest []struct {
-		RepoTags []string
-		Config   string
-	}
-	if err := readMember(path, "manifest.json", &manifest); err != nil {
-		return err
-	}
-	tag := "ghcr.io/goforj/ingress:" + version + image.suffix
-	if len(manifest) != 1 {
-		return fmt.Errorf("expected exactly one manifest entry")
-	}
-	if !slices.Equal(manifest[0].RepoTags, []string{tag}) {
-		return fmt.Errorf("expected %s", tag)
-	}
-	var config struct {
-		OS           string `json:"os"`
-		Architecture string `json:"architecture"`
-		Config       struct {
-			Labels map[string]string
-		}
-	}
-	if err := readMember(path, manifest[0].Config, &config); err != nil {
-		return err
-	}
-	if config.OS != "linux" || config.Architecture != image.arch {
-		return fmt.Errorf("expected linux/%s", image.arch)
-	}
-	expected := [][2]string{
-		{"dev.goforj.ingress", "go-v1"},
-		{"org.opencontainers.image.version", version},
-		{"org.opencontainers.image.revision", revision},
-	}
-	if version == "v0.2.0" {
-		expected = append(expected, [2]string{"dev.goforj.ingress.build", image.build})
-	} else if _, exists := config.Config.Labels["dev.goforj.ingress.build"]; exists {
-		return fmt.Errorf("unexpected dev.goforj.ingress.build label")
-	}
-	for _, label := range expected {
-		if config.Config.Labels[label[0]] != label[1] {
-			return fmt.Errorf("expected %s=%s", label[0], label[1])
-		}
-	}
-	return nil
-}
-
-// readMember scans twice when necessary so config-before-manifest archives need no extraction or layer buffering.
-func readMember(path, name string, target any) error {
-	file, err := os.Open(path)
-	if err != nil {
-		return err
-	}
-	defer file.Close()
-	compressed, err := gzip.NewReader(file)
-	if err != nil {
-		return err
-	}
-	defer compressed.Close()
-	archive := tar.NewReader(compressed)
-	found := false
-	for {
-		header, err := archive.Next()
-		if err == io.EOF {
-			break
-		}
-		if err != nil {
-			return err
-		}
-		if header.Name != name {
+		expanded = append(expanded, arg)
+		if arg != "--cases" {
 			continue
 		}
-		if found {
-			return fmt.Errorf("duplicate archive member %q", name)
+		first := i + 1
+		for i+1 < len(args) && !strings.HasPrefix(args[i+1], "-") {
+			i++
+			if i > first {
+				expanded = append(expanded, "--cases")
+			}
+			expanded = append(expanded, args[i])
 		}
-		if header.Typeflag != tar.TypeReg && header.Typeflag != tar.TypeRegA {
-			return fmt.Errorf("%s must be a regular archive member", name)
-		}
-		data, err := readBounded(archive)
-		if err != nil {
-			return fmt.Errorf("%s: %w", name, err)
-		}
-		if err := json.Unmarshal(data, target); err != nil {
-			return fmt.Errorf("%s: %w", name, err)
-		}
-		found = true
 	}
-	// Drain the gzip trailer so corruption after the tar terminator is reported.
-	if _, err := io.Copy(io.Discard, compressed); err != nil {
-		return err
-	}
-	if !found {
-		return fmt.Errorf("missing archive member %q", name)
-	}
-	return nil
+	return expanded
 }
 
-// readBounded rejects oversized metadata before it can exhaust verifier memory.
-func readBounded(reader io.Reader) ([]byte, error) {
-	data, err := io.ReadAll(io.LimitReader(reader, metadataLimit+1))
-	if err != nil {
-		return nil, err
+// run keeps diagnostics off stdout so reports remain suitable for redirection.
+func run(ctx context.Context, args []string, out, errOut io.Writer) int {
+	app := command.New("run")
+	app.Root(&tools{})
+	app.Add(&benchmark.Command{}, &soak.Command{}, &soak.ReportCommand{}, &deploy.Command{}, &deploy.ReplayCommand{}, &readme.Command{}, &releaseCommand{})
+	app.Default("benchmark")
+	app.Streams(os.Stdin, out, errOut)
+	app.HelpFunc(func(w io.Writer, h command.Help) error {
+		h.Path = "./bench/" + h.Path
+		return (command.HelpOptions{ShowExamples: true, ShowDefaults: true}).Render(w, h)
+	})
+	app.Use(func(next command.Handler) command.Handler {
+		return func(ctx context.Context, cmd *command.Command) error {
+			err := next(ctx, cmd)
+			var usage *lab.UsageError
+			if errors.As(err, &usage) {
+				return &command.UsageError{Path: cmd.Path(), Err: usage}
+			}
+			return err
+		}
+	})
+	err := app.Run(ctx, expandCases(args))
+	if err == nil {
+		return 0
 	}
-	if len(data) > metadataLimit {
-		return nil, fmt.Errorf("metadata exceeds %d bytes", metadataLimit)
+	if err == lab.ErrFailed {
+		return 1
 	}
-	return data, nil
+	code := 1
+	var usage *command.UsageError
+	if errors.As(err, &usage) {
+		usage.Path = "./bench/" + usage.Path
+		code = usage.ExitCode()
+	} else if len(args) > 0 && args[0] == "verify-release" {
+		// Existing release jobs rely on exit 2 for invalid archives and missing tags.
+		code = 2
+	}
+	_ = app.PrintError(err)
+	return code
+}
+
+// main cancels long-running trials before their deferred Docker cleanup runs.
+func main() {
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
+	if deploy.IsDockerAdapter() {
+		err := deploy.DockerAdapter(ctx, os.Args[1:])
+		stop()
+		if err != nil {
+			var exit *exec.ExitError
+			if errors.As(err, &exit) && exit.ExitCode() > 0 {
+				os.Exit(exit.ExitCode())
+			}
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		return
+	}
+	code := run(ctx, os.Args[1:], os.Stdout, os.Stderr)
+	stop()
+	os.Exit(code)
 }
