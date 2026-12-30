@@ -369,7 +369,7 @@ func reload(version string) error {
 // waitNative leaves the old upstream running if requests outlive the handoff budget.
 func waitNative(host string) error {
 	if !domain(host) {
-		return errors.New("drain requires native ingress and --domain")
+		return errors.New("drain requires a valid --domain, for example --domain shop.example.com")
 	}
 	c := http.Client{Timeout: time.Second, Transport: &http.Transport{DisableKeepAlives: true}}
 	deadline := time.Now().Add(30 * time.Second)

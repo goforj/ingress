@@ -67,6 +67,16 @@ func TestInput(t *testing.T) {
 	}
 }
 
+// TestDrainDomain directs operators to the required hostname before contacting the proxy.
+func TestDrainDomain(t *testing.T) {
+	for _, args := range [][]string{{"drain"}, {"drain", "--domain", "localhost"}} {
+		err := run(args)
+		if err == nil || err.Error() != "drain requires a valid --domain, for example --domain shop.example.com" {
+			t.Fatalf("%v returned %v", args, err)
+		}
+	}
+}
+
 // TestSnapshot verifies that route order cannot trigger a reload or lose an owner's data.
 func TestSnapshot(t *testing.T) {
 	t.Setenv("INGRESS_ACME_DIRECTORY", "")
