@@ -79,10 +79,10 @@ Run the [deployment workload](../../deploy/README.md) or regenerate these tables
 
 ```sh
 results=bench/observations/forj-deploy-7cd30aa
-python3 -B bench/deploy/replay.py "$results/run-native" "$results/run-pooled" "$results/run-release"
+./bench/run deploy-report "$results/run-native" "$results/run-pooled" "$results/run-release"
 ```
 
-The [client and runner](https://github.com/goforj/ingress/tree/fb446bb3c9a2d7a702bbd28cb476374343478655/bench/deploy) used the [Compose CLI](https://github.com/goforj/goforj/commit/7cd30aa9204bc2051b0910152e4859455d88992e), its pinned [Go builds](https://github.com/goforj/ingress/commit/55c7aad1a7a5262a89da617bece790ca41415bf3), GoForj Ingress v0.1.0 and the [pinned Traefik 3.8.3 and Caddy 2.11.9 images](../../proxies.py). Each run directory includes its environment, per-second samples, release events, process states and resource measurements.
+The [client and runner](https://github.com/goforj/ingress/tree/fb446bb3c9a2d7a702bbd28cb476374343478655/bench/deploy) used the [Compose CLI](https://github.com/goforj/goforj/commit/7cd30aa9204bc2051b0910152e4859455d88992e), its pinned [Go builds](https://github.com/goforj/ingress/commit/55c7aad1a7a5262a89da617bece790ca41415bf3), GoForj Ingress v0.1.0 and the [pinned Traefik 3.8.3 and Caddy 2.11.9 images](../../../scripts/internal/lab/images.env). Each run directory includes its environment, per-second samples, release events, process states and resource measurements.
 
 The tests ran on December 26, 2026 on one shared Debian amd64 host with an Intel Core i7-12700, Linux 6.12.113 and Docker 26.1.5. Low-rate soak tests ran in the background. The client, proxy and apps shared the host. Private HTTPS used a test CA. One quarter of requests required HTTP/2. One in five fast requests posted a 1 KiB payload. The client verified the protocol, status, app, release and payload. These single trials measure this workload. They do not rank the proxies across all configurations.
 

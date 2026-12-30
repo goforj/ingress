@@ -7,7 +7,8 @@ tmp=$(mktemp -d /tmp/ingress-smoke.XXXXXX)
 prefix=ingress-test-$$
 proxy=$prefix-edge
 net=$prefix-net
-client=$(python3 -B -c 'import sys; sys.path.insert(0, "bench"); from proxies import NGINX; print(NGINX)')
+. "$(dirname "$0")/scripts/internal/lab/images.env"
+client=$NGINX
 test_tls=0
 cleanup() {
  docker rm -f "$proxy" "$prefix-ca" >/dev/null 2>&1 || true
@@ -39,7 +40,7 @@ if [ "${TEST_RENEWAL:-0}" = 1 ]; then
  }/' "$tmp/Caddyfile" >"$tmp/short"
  mv "$tmp/short" "$tmp/Caddyfile"
 fi
-docker run -d --name "$prefix-ca" --network "$net" --network-alias issuer.lab.test --network-alias "$prefix-second" -v "$tmp/Caddyfile:/etc/caddy/Caddyfile:ro" caddy@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0 >/dev/null
+docker run -d --name "$prefix-ca" --network "$net" --network-alias issuer.lab.test --network-alias "$prefix-second" -v "$tmp/Caddyfile:/etc/caddy/Caddyfile:ro" "$CADDY" >/dev/null
 sleep 2
 docker cp "$prefix-ca:/data/caddy/pki/authorities/local/root.crt" "$tmp/ca.pem"
 if [ "$test_tls" = 1 ]; then

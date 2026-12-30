@@ -23,5 +23,5 @@ These are two single-host runs on Debian amd64 with Docker 26.1.5. The client, p
 Run the following command from the ingress checkout to verify the saved responses, stream contents and receipt audits without Docker.
 
 ```sh
-python3 -B -m unittest discover -s bench -p test_deploy.py
+go -C scripts test ./internal/deploy
 ```

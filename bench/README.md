@@ -12,13 +12,26 @@ For a short comparison of persistent HTTPS and mixed API requests, replace `dock
 
 ## Verify a checkout
 
-Run all examples from the repository root. With Python 3.10 or later, you can check every named record without Docker, SSH, Go, or a network connection.
+Run these commands from the repository root with Go 1.27 or later. The [GoForj Command](https://github.com/goforj/command) app behind `./bench/run` builds on demand. Run `./bench/run --help` for the command list or `./bench/run benchmark --help` for workload options.
+
+| Command | Purpose |
+|---|---|
+| `./bench/run --report DIR` | Rebuild the tables and CSV for a saved run. |
+| `./bench/run --host docker@lab` | Compare the four proxies on a Linux Docker host. |
+| `./bench/run soak --minutes 1` | Check sustained traffic and a route switch on the current host. |
+| `./bench/run soak-report DIR` | Read or archive a soak. |
+| `./bench/run deploy --help` | Choose a deployment test for a dedicated Docker host. |
+| `./bench/run deploy-report DIR` | Compare saved deployment runs. |
+| `./bench/run charts --check` | Check the published figures and tables without writing files. |
+| `./bench/run verify-release VERSION DIR` | Check downloaded image archives against a local tag. |
+
+To check the saved results without Docker or SSH, run the tool tests. Once Go has downloaded the command module, these checks work offline.
 
 ```sh
-python3 -B -m unittest discover -s bench
+go -C scripts test ./...
 ```
 
-The tests rebuild reports, CSV files, and comparisons in temporary directories. A passing run ends with `OK` and leaves the checkout untouched.
+The tests rebuild reports, CSV files, and comparisons in temporary directories. Each passing package prints `ok`. The tests leave the checkout untouched.
 
 For the full CI checks before Docker, install Go 1.27 or later and a C compiler for the race detector. This includes all three modules, TLS tests and the [release archive checks](../docs/releasing.md#verify-the-release). The proxy and load generator still build with Go 1.26.
 
@@ -34,9 +47,9 @@ go test -tags integration -run '^TestSharedKeepAlive$' -count=1 .
 
 ## Set up the lab
 
-Use a Git checkout, Go 1.26 or later, Python 3.10 or later, and OpenSSH with `scp`. The runner builds a Linux binary locally for the target architecture. It copies the binary, worker, and proxy configurations to a temporary directory over SSH. It includes the Docker build inputs for Ingress. The remote host needs no repository checkout or Go installation.
+Use a Git checkout, Go 1.27 or later and OpenSSH with `scp`. The runner builds the Linux load generator and worker for the host architecture. It copies both binaries, the workload plan and the Ingress build inputs to a temporary directory over SSH. The remote host needs no checkout or Go installation.
 
-Use a quiet amd64 or arm64 Linux host with nine CPU cores and 12 GiB available for containers. The SSH user needs access to the local Docker daemon, readable cgroup v2 metrics, Python 3.10 or later, and OpenSSL with `-addext`. Docker needs access to the pinned images and build dependencies. Replace `docker@lab` with your SSH destination. Omit `--host` to run directly on a suitable Linux machine.
+Use a quiet amd64 or arm64 Linux host with nine CPU cores and 12 GiB available for containers. The SSH user needs access to the local Docker daemon, readable cgroup v2 metrics and OpenSSL with `-addext`. Docker needs access to the pinned images and build dependencies. Replace `docker@lab` with your SSH destination. Omit `--host` to run directly on a suitable Linux machine.
 
 ```mermaid
 flowchart LR
@@ -46,7 +59,7 @@ flowchart LR
 
 The runner tests one proxy at a time on an internal Docker network. Each container has a 4 GiB memory limit. The runner creates a temporary certificate and publishes no host ports. On normal exit it removes the containers, network, and scratch files. Docker keeps cached images.
 
-Each proxy gets the same certificate, backend, client concurrency, and resource limits. The client verifies TLS 1.3 and uses HTTP/1.1 for HTTPS. The runner pins all three control images in [proxies.py](proxies.py). The report includes the image digests.
+Each proxy gets the same certificate, backend, client concurrency, and resource limits. The client verifies TLS 1.3 and uses HTTP/1.1 for HTTPS. The runner pins all three control images in [images.env](../scripts/internal/lab/images.env). The report includes the image digests.
 
 The stock Caddy image has no raw TCP or UDP module. Those cells show `N/A`. HTTP redirects check the exact HTTPS destination. Traefik returns 301 for the test GET, while GoForj, Caddy, and NGINX return 308.
 
@@ -70,7 +83,7 @@ Run the [full sweep](../BENCHMARKS.md#run-the-comparison) on the affected build 
 
 ## Compare a change
 
-A live comparison requires the same load driver on both sides. The current driver honors HTTP responses that signal the end of a connection. Records from earlier drivers still replay offline. Take a fresh baseline before testing a code change.
+A live comparison requires the same load generator, worker and proxy settings on both sides. The Go worker changes the workload fingerprint. Older reports still replay offline. Record a fresh baseline before using `--compare` for a live run.
 
 Start from a clean checkout. This example measures GoForj Ingress with persistent HTTPS requests and mixed API calls. Pick a new record name for each baseline.
 
@@ -164,10 +177,10 @@ Each client sends its own ID and sequence number and checks the complete reply. 
 
 Use the [15-minute run](soaks/unified-15m/report.md) as an example of how to check connections, route changes and certificate renewal under steady traffic. For maximum throughput, use [the short comparisons](#compare-a-change).
 
-On a Linux Docker host with cgroup v2, Go 1.26 or later, Python 3.10 or later and OpenSSL, run this from the repository root. The command builds Ingress and the load generator, then exercises all four proxies for four hours.
+On a Linux Docker host with cgroup v2, Go 1.27 or later and OpenSSL, run this from the repository root. The command builds Ingress and the load generator, then exercises all four proxies for four hours.
 
 ```sh
-./bench/soak.py
+./bench/run soak
 ```
 
 Use `--minutes 1` for a smoke test or `--minutes 1440` for a full day. A one-minute run includes a route change. Allow at least 15 minutes to exercise renewal. To reuse an Ingress image or a Linux driver, pass `--image IMAGE` or `--driver PATH`.
@@ -197,19 +210,19 @@ The runner checks every minute for missing traffic, the expected backend, live c
 To inspect a run in progress, pass its directory to the report reader. The preview only includes minutes that every proxy has completed. It returns a nonzero status until the full run passes. Omit `--progress` to replay a complete run, including a saved `samples.jsonl.gz` archive.
 
 ```sh
-python3 bench/soak_report.py bench/results/four-hours --progress
+./bench/run soak-report bench/results/four-hours --progress
 ```
 
 To save a completed run, use `--record` with a new name. The command rejects incomplete or failed runs. It writes the original plan, compressed minute samples, report and both memory views under `bench/soaks/`.
 
 ```sh
-python3 bench/soak_report.py bench/results/four-hours --record four-hours
+./bench/run soak-report bench/results/four-hours --record four-hours
 ```
 
 For a complete run with failures, use `--save-failed`. It writes the same files to `bench/observations/` and exits with status 1 to preserve the failed verdict. The report lists the first and last affected minutes by workload. Check the `first_error` field in those samples before drawing conclusions about the proxy.
 
 ```sh
-python3 bench/soak_report.py bench/results/four-hours --save-failed first-attempt
+./bench/run soak-report bench/results/four-hours --save-failed first-attempt
 ```
 
 ## Profile the Go proxy
@@ -382,7 +395,7 @@ In a [test with 2,000 active HTTPS clients](observations/tls2k-busy/report.md), 
 
 ## Keep or replay a run
 
-The runner prints a new directory under `bench/results/` for every load test. Git ignores these directories. The runner saves the commit, local change flag, compiler, binary hash, workload hash, image digest and settings in `plan.json`. It appends host metadata and completed trials to `samples.jsonl` as the run progresses. Keep both files. You can rebuild the CSV and Markdown offline with Python alone.
+The runner prints a new directory under `bench/results/` for every load test. Git ignores these directories. The runner saves the commit, local change flag, compiler, binary hash, workload hash, image digest and settings in `plan.json`. It appends host metadata and completed trials to `samples.jsonl` as the run progresses. Keep both files. You can rebuild the CSV and Markdown offline with `./bench/run --report`.
 
 ```sh
 ./bench/run --report bench/records/linux-amd64
@@ -403,7 +416,7 @@ Use `./bench/verify` to catch missing inputs or stale reports before committing.
 
 The [ten-workload sweep](observations/unified-workloads/report.md) contains 74 trials. GoForj passed all 20 of its trials. With 256 UDP clients, Traefik recorded 465 errors. The summary marks that rate **FAIL** and the [CSV](observations/unified-workloads/results.csv) keeps every measurement. Stock Caddy does not handle raw TCP or UDP.
 
-Replay the report with Python alone. Expect exit code 1 because the run contains errors.
+Replay the report without Docker. Expect exit code 1 because the run contains errors.
 
 ```sh
 ./bench/run --report bench/observations/unified-workloads
@@ -413,25 +426,26 @@ To share a complete run that failed verification, copy its `plan.json` and `samp
 
 ### Refresh the README charts
 
-Run `python3 bench/readme.py` from the repository root. It rebuilds the [full comparison](../BENCHMARKS.md#results), the historical [TCP and UDP table](#tcp-and-udp-by-client-count) in this guide, and the SVG charts in `docs/images/`. The [README chart](../README.md#benchmarks) and the full report use one [four-proxy run](records/unified/report.md) for HTTP redirects, mixed API requests and HTTPS. Each workload or metric has a linear scale from zero to its largest value. The bar lengths use unrounded measurements.
+Run `./bench/run charts` from the repository root. It rebuilds the [full comparison](../BENCHMARKS.md#results), the historical [TCP and UDP table](#tcp-and-udp-by-client-count) in this guide, and the SVG charts in `docs/images/`. The [README chart](../README.md#benchmarks) and the full report use one [four-proxy run](records/unified/report.md) for HTTP redirects, mixed API requests and HTTPS. Each workload or metric has a linear scale from zero to its largest value. The bar lengths use unrounded measurements.
 
 The workload table shows the recorded client counts on desktop. Compact tables keep all four proxies visible on phones. Bold numbers mark the highest displayed count in each row, including ties. Expand the results below a table to copy the values as text.
 
-When updating the comparison, select complete, verified runs in [readme.py](readme.py). Use the same host, Ingress image, workload and control images for the featured results. The [full sweep](observations/unified-workloads/report.md) stays separate so readers can also inspect failed or unsupported cases. Run `python3 -B -m unittest discover -s bench` to check the tables and charts against the saved trials.
+When updating the comparison, select complete, verified runs in [results.go](../scripts/internal/readme/results.go). Use the same host, Ingress image, workload and control images for the featured results. The [full sweep](observations/unified-workloads/report.md) stays separate so readers can also inspect failed or unsupported cases. Run `./bench/run charts --check` to check the tables and charts against the saved trials.
 
 ## Find the source
 
 | File | Responsibility |
 |---|---|
-| [run](run) | Parses flags, builds the driver, packages the Ingress image, and transfers files over SSH. |
-| [worker.py](worker.py) | Runs containers and collects Linux cgroup metrics. |
-| [soak.py](soak.py), [soak.go](soak.go) and [soak_report.py](soak_report.py) | Exercise and verify live route changes, short-lived certificates and sustained traffic in private networks. |
-| [readme.py](readme.py) and [charts.py](charts.py) | Draw the charts and tables from the same measurements as the reports. |
-| [driver.go](driver.go) and [fixture.go](fixture.go) | Generate load, serve known responses, and verify payloads. |
-| [proxies.py](proxies.py) | Pins Traefik, Caddy and NGINX, defines their routes, and selects the supported workloads. |
-| [main.go](main.go) and [nginx.conf](nginx.conf) | Configure the standalone Go proxy and NGINX control. |
+| [Commands](../scripts/main.go) | Register the commands and select the benchmark by default. |
+| [Runner](../scripts/internal/benchmark/runner.go) | Build the driver and worker, package the Ingress image and transfer files over SSH. |
+| [Worker](../scripts/internal/benchmark/worker.go) | Run containers and collect Linux cgroup metrics. |
+| [Soak runner and reports](../scripts/internal/soak/) and [traffic driver](soak.go) | Check live route changes, short-lived certificates and sustained traffic in private networks. |
+| [Deployment lab](../scripts/internal/deploy/) and [client](deploy/) | Deploy two apps and verify the traffic each release served. |
+| [Publication](../scripts/internal/readme/) and [charts](../scripts/internal/chart/) | Draw the charts and tables from the same measurements as the reports. |
+| [driver.go](driver.go) and [fixture.go](fixture.go) | Generate load, serve known responses and verify payloads. |
+| [Control images and configurations](../scripts/internal/lab/) | Pin Traefik, Caddy and NGINX, define their routes and select supported workloads. |
 | [profile.go.tmpl](profile.go.tmpl) and [heap.go.tmpl](heap.go.tmpl) | Add CPU sampling, runtime counters and optional heap snapshots to the temporary Go image. |
-| [report.py](report.py) and [test_report.py](test_report.py) | Validate samples, render reports, and check offline replay. |
+| [Reports](../scripts/internal/report/) | Validate samples, render reports and check offline replay. |
 
 ## Interpret the numbers
 

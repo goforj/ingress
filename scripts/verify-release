@@ -1,8 +1,4 @@
 #!/bin/sh
-# Keep caller-relative archive paths and the verifier's exit status intact.
+# Preserve the release workflow's positional arguments and exit status.
 set -eu
-tools=$(CDPATH= cd "$(dirname "$0")" && pwd)
-work=$(mktemp -d)
-trap 'rm -rf "$work"' EXIT
-GOWORK=off go build -C "$tools" -o "$work/verify-release" .
-"$work/verify-release" "$@"
+exec "$(dirname "$0")/../bench/run" verify-release "$@"

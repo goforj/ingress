@@ -4,7 +4,7 @@ Run commands from the repository root. Start with [the Docker guide](docs/docker
 
 ## Verify a checkout
 
-Run `./bench/verify` before and after a change. It runs race tests and vet for the root, `bench` and `scripts` modules, checks saved reports in temporary directories, and verifies the release archive checker against synthetic images. For offline replay alone, run `python3 -B -m unittest discover -s bench`.
+Run `./bench/verify` before and after a change. It runs race tests and vet for the root, `bench` and `scripts` modules, checks saved reports in temporary directories, and verifies the release archive checker against synthetic images. For offline replay alone, run `go -C scripts test ./...`. Use `./bench/run --help` to find the benchmark, soak, deployment, chart and release commands.
 
 | Change | Start here |
 |---|---|
@@ -15,7 +15,7 @@ Run `./bench/verify` before and after a change. It runs race tests and vet for t
 | TCP and UDP listeners and relays | `ports.go`, `listen_*.go`, `internal/transport/` |
 | Build and integration checks | `Dockerfile`, `smoke.sh`, `bench/smoke-ports`, `.github/workflows/image.yml` |
 
-Build the shipping image with `docker build -t forj-ingress:dev .`. Protocol handling and buffer reuse are internal decisions. Keep one Docker build and one set of defaults. The proxy and benchmark driver require Go 1.26. The separate `scripts` module uses Go 1.27 for `goforj.dev/command`. Preserve the relative module replacement so the benchmark driver exercises the checkout. When adding build inputs, update both `.dockerignore` and `package_native` in `bench/run`. A local Docker build can succeed even when the remote benchmark archive is missing a file.
+Build the shipping image with `docker build -t forj-ingress:dev .`. Protocol handling and buffer reuse are internal decisions. Keep one Docker build and one set of defaults. The proxy and benchmark driver require Go 1.26. The separate `scripts` module uses Go 1.27 for `goforj.dev/command`. Preserve the relative module replacement so the benchmark driver exercises the checkout. When adding build inputs, update both `.dockerignore` and `packageNative` in `scripts/internal/benchmark/runner.go`. A local Docker build can succeed even when the remote benchmark archive is missing a file.
 
 ## Maintain the command line
 
@@ -31,9 +31,9 @@ Save passing runs with `--record`. Keep complete failed runs for investigation u
 
 ## Check sustained traffic
 
-Run [the soak test](bench/README.md#run-a-soak-test) on a Linux Docker host. Use `./bench/soak.py --minutes 1` to check the harness and `./bench/soak.py` for four hours of traffic. GoForj Ingress switches routes during bursts and renews short-lived certificates. The other proxies have static routes and certificates. The paced counts measure continuity and depend on which protocols each proxy serves.
+Run [the soak test](bench/README.md#run-a-soak-test) on a Linux Docker host. Use `./bench/run soak --minutes 1` to check the harness and `./bench/run soak` for four hours of traffic. GoForj Ingress switches routes during bursts and renews short-lived certificates. The other proxies have static routes and certificates. The paced counts measure continuity and depend on which protocols each proxy serves.
 
-Use [the report reader](bench/README.md#read-a-soak-report) to inspect a live run or archive a complete one. Regenerate the [benchmark charts and tables](bench/README.md#refresh-the-readme-charts) with `python3 bench/readme.py` after updating the featured throughput records.
+Use [the report reader](bench/README.md#read-a-soak-report) to inspect a live run or archive a complete one. Regenerate the [benchmark charts and tables](bench/README.md#refresh-the-readme-charts) with `./bench/run charts` after updating the featured throughput records.
 
 ## Ship the image
 

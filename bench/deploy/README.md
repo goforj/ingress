@@ -15,27 +15,27 @@ Check whether two generated GoForj Apps keep returning the right responses when 
 
 ## Run it
 
-Use a dedicated Linux amd64 or arm64 Docker host with Compose, available over SSH. The test reserves the name `forj-ingress` and refuses to run alongside a managed proxy. Run the commands below from the ingress repository root with Python 3.10+, Go 1.27, the Docker CLI and the [Compose preview of forj](https://github.com/goforj/goforj/pull/453) on your path. The five-image comparison used [this CLI revision](https://github.com/goforj/goforj/commit/7cd30aa9204bc2051b0910152e4859455d88992e).
+Use a dedicated Linux amd64 or arm64 Docker host with Compose, available over SSH. The test reserves the name `forj-ingress` and refuses to run alongside a managed proxy. Run the commands below from the ingress repository root with Go 1.27 or later, the Docker CLI and the [Compose preview of forj](https://github.com/goforj/goforj/pull/453) on your path. The five-image comparison used [this CLI revision](https://github.com/goforj/goforj/commit/7cd30aa9204bc2051b0910152e4859455d88992e).
 
 ```sh
 docker --host ssh://docker@lab build -t ingress:lab .
-python3 -B bench/deploy/lab.py --host docker@lab \
+./bench/run deploy --host docker@lab \
   --image ingress:lab --cases smoke --output /tmp/check-go
 ```
 
 To exercise a fresh host, replace `--image` with `--bootstrap`. Use a CLI that pins the Ingress revision you want to test. It downloads the pinned source and builds the default image on the host. Both Apps supply only their host and domain for routing. The second App must reuse the first App's proxy.
 
 ```sh
-python3 -B bench/deploy/lab.py --host docker@lab \
+./bench/run deploy --host docker@lab \
   --bootstrap --cases switch --output /tmp/check-default
 ```
 
-For the bootstrap command, a [Docker adapter](bootstrap.py) checks the launch arguments and records them in `launch.json`. It substitutes the private test network, temporary volume, test issuer and lab resource limits. The adapter rejects an unexpected launch. The CLI selects the image and the lab checks its ID against the running container. This case exercises the CLI's pinned source. Use `--image` to test uncommitted proxy changes.
+For the bootstrap command, a [Docker adapter](../../scripts/internal/deploy/bootstrap.go) checks the launch arguments and records them in `launch.json`. It substitutes the private test network, temporary volume, test issuer and lab resource limits. The adapter rejects an unexpected launch. The CLI selects the image and the lab checks its ID against the running container. This case exercises the CLI's pinned source. Use `--image` to test uncommitted proxy changes.
 
 Use a new output directory for each run. Omit `--cases` for the full test. Add `--controls` to run the same static traffic against the pinned Traefik, Caddy and NGINX images. This also requires OpenSSL with `req -addext` support.
 
 ```sh
-python3 -B bench/deploy/lab.py --host docker@lab \
+./bench/run deploy --host docker@lab \
   --image ingress:lab --controls --output /tmp/go-results
 ```
 
@@ -68,7 +68,7 @@ The first deployment must report that requests are still active. The test checks
 [Read the results for 180,000 requests](records/a0964e09/report.md) with [the CLI at `a0964e09`](https://github.com/goforj/goforj/commit/a0964e0981bc4df4817d433f7535188d45642a45). Use that revision or a build that includes the fix. Run this case by itself.
 
 ```sh
-python3 -B bench/deploy/lab.py --host docker@lab \
+./bench/run deploy --host docker@lab \
   --image ingress:lab --cases rollback-drain --output /tmp/shop-rollback
 ```
 
@@ -83,13 +83,13 @@ The [original CLI](https://github.com/goforj/goforj/commit/7cd30aa9204bc2051b091
 Use a fresh set of Apps for each database. Shop starts with the API preset and a receipts table. Use `--cases postgres` instead of `--cases sqlite` to run with a Compose-managed PostgreSQL service. Run either case on its own, without `--controls`.
 
 ```sh
-python3 -B bench/deploy/lab.py --host docker@lab \
+./bench/run deploy --host docker@lab \
   --image ingress:lab --cases sqlite --output /tmp/shop-sqlite
 ```
 
 For three minutes the client sends 50 requests/sec to each App. Ten of Shop's requests each second insert a unique ID and a 1 KiB payload. The App acknowledges a write only after it commits. Ledger echoes requests and keeps its original container.
 
-During the run, Shop adds a nullable column, deploys the second handler and deploys the first handler again with the expanded schema. The test checks all 1,800 stored IDs and payloads, runs `forj --env production down` and `up` for Shop, then checks them again. Inspect `run.json` for the two receipt counts and any missing, duplicate or unexpected IDs. A failed request still counts as a failure when the write reached the database.
+During the run, Shop adds a nullable column, deploys the second handler and deploys the first handler again with the expanded schema. The test checks all 1,800 stored IDs and payloads, runs `forj use production down` and `up` for Shop, then checks them again. Inspect `run.json` for the two receipt counts and any missing, duplicate or unexpected IDs. A failed request still counts as a failure when the write reached the database.
 
 ### Retry a deployment while writes continue
 
@@ -98,7 +98,7 @@ Compare the [fresh-host tests](records/856b4f73/report.md) with the [earlier SQL
 Use the updated CLI and GoForj Ingress for this test. Run one case at a time. Replace `sqlite-drain` with `postgres-drain` for PostgreSQL.
 
 ```sh
-python3 -B bench/deploy/lab.py --host docker@lab \
+./bench/run deploy --host docker@lab \
   --bootstrap --cases sqlite-drain --output /tmp/shop-sqlite-drain
 ```
 
@@ -106,10 +106,11 @@ Shop keeps a 75-second event stream open while the schema changes. The CLI must 
 
 ## Compare all four proxies
 
-Run the default image with `--controls` against the same host, checkout and CLI. The run writes GoForj, Traefik, Caddy and NGINX results into separate directories. Replay that output offline:
+Run `deploy --controls` with the default cases (`ramp`, `switch` and `pressure`). The run writes GoForj, Traefik, Caddy and NGINX results into separate directories. Replay the complete comparison offline.
 
 ```sh
-python3 -B bench/deploy/replay.py /tmp/go-results
+./bench/run deploy --host docker@lab --image ingress:lab --controls --output /tmp/go-results
+./bench/run deploy-report /tmp/go-results
 ```
 
 The command prints Markdown tables. It also accepts the original three output directories for historical five-image comparisons. A complete run with failures is still useful for comparison. The report counts skipped requests as misses and displays retries separately. All p99 values are in milliseconds. OOM means Docker stopped the proxy at its memory limit. Partial latency numbers are omitted for that case. Static proxies have no managed deployment result.
