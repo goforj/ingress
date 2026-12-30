@@ -542,10 +542,12 @@ type ReportCommand struct {
 // Define retains the original replay and recording modes.
 func (c *ReportCommand) Define(cmd *command.Command) {
 	cmd.Name("soak-report").Summary("Replay a paced ingress soak from saved minute samples")
-	cmd.Arg(&c.Folder).Required()
-	cmd.Flag(&c.Progress).Name("progress").Help("Show completed minutes from an ongoing run")
-	cmd.Flag(&c.Record).Name("record").Help("Save a passing run under bench/soaks/NAME")
-	cmd.Flag(&c.SaveFailed).Name("save-failed").Help("Save a complete failed run under bench/observations/NAME and exit 1")
+	cmd.Example("Read a saved soak", "./bench/run soak-report bench/soaks/unified-15m")
+	cmd.Example("Check a running soak", "./bench/run soak-report DIR --progress")
+	cmd.Arg(&c.Folder).Required().Validate(lab.NonEmpty).Help("Directory with plan.json and minute samples")
+	cmd.Flag(&c.Progress).Help("Show completed minutes from an ongoing run")
+	cmd.Flag(&c.Record).Placeholder("name").Help("Save a passing run under bench/soaks/NAME")
+	cmd.Flag(&c.SaveFailed).Placeholder("name").Help("Save a complete failed run under bench/observations/NAME and exit 1")
 }
 
 // Run validates mutually exclusive modes before replaying or archiving inputs.

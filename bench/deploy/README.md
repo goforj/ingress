@@ -106,10 +106,9 @@ Shop keeps a 75-second event stream open while the schema changes. The CLI must 
 
 ## Compare all four proxies
 
-Run `deploy --controls` with the default cases (`ramp`, `switch` and `pressure`). The run writes GoForj, Traefik, Caddy and NGINX results into separate directories. Replay the complete comparison offline.
+The [full run with `--controls`](#run-it) saves `ramp`, `switch` and `pressure` results for GoForj and both static cases for Traefik, Caddy and NGINX. Replay that comparison offline.
 
 ```sh
-./bench/run deploy --host docker@lab --image ingress:lab --controls --output /tmp/go-results
 ./bench/run deploy-report /tmp/go-results
 ```
 

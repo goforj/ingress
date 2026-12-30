@@ -30,14 +30,15 @@ type Command struct {
 // Define documents the deployment workload options and case names.
 func (c *Command) Define(cmd *command.Command) {
 	cmd.Name("deploy").Summary("Exercise two disposable Apps on a dedicated Docker host")
+	cmd.Description("Deploy two test Apps on a dedicated Docker host. Choose --bootstrap or --image and a new --output directory.")
 	cmd.Example("Test the CLI-selected proxy", "./bench/run deploy --host docker@lab --bootstrap --output /tmp/deploy-run --cases smoke")
 	cmd.Example("Compare static controls", "./bench/run deploy --host docker@lab --image forj-ingress:dev --output /tmp/deploy-comparison --controls")
-	cmd.Flag(&c.Host).Required().Help("Dedicated user@host with Linux Docker and Compose")
-	cmd.Flag(&c.Variant).Default("go").In("go", "release").Help("Managed Go proxy or historical NGINX image family")
-	cmd.Flag(&c.Image).Validate(lab.NonEmpty).Help("Trusted image already installed on the remote Docker daemon")
+	cmd.Flag(&c.Host).Placeholder("user@host").Required().Help("Dedicated user@host with Linux Docker and Compose")
+	cmd.Flag(&c.Variant).Placeholder("family").Default("go").In("go", "release").Help("Managed Go proxy or historical NGINX image family")
+	cmd.Flag(&c.Image).Placeholder("image").Validate(lab.NonEmpty).Help("Trusted image already installed on the remote Docker daemon")
 	cmd.Flag(&c.Bootstrap).Help("Let forj select and build its default Go proxy on a fresh host")
-	cmd.Flag(&c.Output).Required().Validate(lab.NonEmpty).Help("New directory for workload evidence and environment metadata")
-	cmd.Flag(&c.Cases).Default([]string{"ramp", "switch", "pressure"}).Help("Choose smoke, ramp, switch, drain, rollback-drain, pressure, burst, sqlite, postgres, sqlite-drain or postgres-drain")
+	cmd.Flag(&c.Output).Placeholder("dir").Required().Validate(lab.NonEmpty).Help("New directory for workload evidence and environment metadata")
+	cmd.Flag(&c.Cases).Placeholder("case...").Default([]string{"ramp", "switch", "pressure"}).Help("Choose smoke, ramp, switch, drain, rollback-drain, pressure, burst, sqlite, postgres, sqlite-drain or postgres-drain")
 	cmd.Flag(&c.Controls).Help("Also run static cases on Traefik, Caddy and NGINX")
 }
 

@@ -33,7 +33,7 @@ func TestHelp(t *testing.T) {
 			t.Errorf("missing command %s", name)
 		}
 		text, stderr := invoke(t, 0, name, "--help")
-		if !strings.Contains(text, "./bench/run "+name) || stderr != "" {
+		if !strings.Contains(text, "./bench/run "+name) || strings.Contains(text, "<value>") || !strings.Contains(text, "Examples:") || stderr != "" {
 			t.Errorf("%s help %q %q", name, text, stderr)
 		}
 	}
@@ -65,7 +65,7 @@ func TestUsageErrors(t *testing.T) {
 		{"--cases", "api", "tls", "--clients", "5"}, {"--cases", "http", "http"},
 		{"--cases", "api", "--report", "folder"}, {"--report", "folder", "--heap"},
 		{"soak", "--minutes", "0"}, {"soak", "--image="}, {"soak", "--output="}, {"soak", "--driver="},
-		{"soak-report", "missing", "--progress", "--record", "name"}, {"soak-report", "missing"},
+		{"soak-report", "  "}, {"soak-report", "missing", "--progress", "--record", "name"}, {"soak-report", "missing"},
 		{"deploy", "--host", "lab", "--output", "  ", "--bootstrap"},
 		{"deploy", "--host", "lab", "--output", "out", "--bootstrap", "--image="},
 		{"deploy", "--host", "lab", "--output", "out", "--bootstrap", "--cases", "smoke", "smoke"},

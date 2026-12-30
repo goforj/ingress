@@ -36,10 +36,10 @@ type Command struct {
 func (c *Command) Define(cmd *command.Command) {
 	cmd.Name("soak").Summary("Run paced ingress traffic on a Linux Docker host")
 	cmd.Example("Check one route switch", "./bench/run soak --minutes 1")
-	cmd.Flag(&c.Minutes).Default(240).Help("Duration in minutes (1 to 1440)")
-	cmd.Flag(&c.Output).Validate(lab.NonEmpty).Help("New result directory")
-	cmd.Flag(&c.Image).Validate(lab.NonEmpty).Help("Use an existing GoForj image instead of building")
-	cmd.Flag(&c.Driver).Validate(lab.NonEmpty).Help("Use an existing Linux driver")
+	cmd.Flag(&c.Minutes).Placeholder("n").Default(240).Help("Duration in minutes (1 to 1440)")
+	cmd.Flag(&c.Output).Placeholder("dir").Validate(lab.NonEmpty).Help("New result directory")
+	cmd.Flag(&c.Image).Placeholder("image").Validate(lab.NonEmpty).Help("Use an existing GoForj image instead of building")
+	cmd.Flag(&c.Driver).Placeholder("path").Validate(lab.NonEmpty).Help("Use an existing Linux driver")
 }
 
 // Run validates before building and preserves cleanup when a termination signal arrives.
