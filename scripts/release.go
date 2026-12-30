@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/goforj/ingress/scripts/internal/lab"
 	"goforj.dev/command"
 )
 
@@ -43,6 +44,8 @@ func (c *releaseCommand) Run(cmd *command.Command) error {
 		return fmt.Errorf("expected a vMAJOR.MINOR.PATCH tag")
 	}
 	resolve := exec.CommandContext(cmd.Context(), "git", "rev-parse", "--verify", "refs/tags/"+c.Version+"^{commit}")
+	// Resolve tags in the checkout even when the caller is in a downloads directory.
+	resolve.Dir = lab.Root()
 	resolve.Stderr = cmd.Stderr()
 	out, err := resolve.Output()
 	if err != nil {

@@ -331,12 +331,21 @@ func gitOutput(t *testing.T, args ...string) string {
 
 // TestCommand checks real local tag resolution, clean output, help and error exit codes.
 func TestCommand(t *testing.T) {
-	t.Chdir(t.TempDir())
+	repo := t.TempDir()
+	t.Chdir(repo)
 	gitOutput(t, "init", "-q")
 	gitOutput(t, "commit", "-q", "--allow-empty", "-m", "fixture")
 	gitOutput(t, "tag", "v0.3.0")
 	revision := gitOutput(t, "rev-parse", "HEAD")
 	folder, _ := releaseFixture(t, "v0.3.0", revision)
+	t.Run("caller-relative archives", func(t *testing.T) {
+		t.Setenv("INGRESS_ROOT", repo)
+		t.Chdir(folder)
+		out, stderr := invoke(t, 0, "verify-release", "v0.3.0", ".")
+		if stderr != "" || !strings.Contains(out, revision[:12]) {
+			t.Fatalf("archive verification from a different directory failed: %q %q", out, stderr)
+		}
+	})
 	for _, tc := range []struct {
 		name       string
 		args       []string
