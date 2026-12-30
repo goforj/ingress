@@ -12,6 +12,7 @@ if __package__:
 else:
     import lab
 
+CURRENT_COLUMNS = {"go": "GoForj", "traefik": "Traefik", "caddy": "Caddy", "nginx": "NGINX"}
 COLUMNS = {
     "native": "Go native",
     "pooled": "Go pooled",
@@ -77,19 +78,21 @@ def load_runs(directories):
             baseline = shared
         lab.check(shared == baseline, f"mismatched run environment in {path}")
         variant = meta["variant"]
-        lab.check(variant in COLUMNS and variant not in lab.CONTROLS, f"invalid variant in {path}")
-        for engine in (variant, *lab.CONTROLS):
+        lab.check(variant in (*COLUMNS, "go") and variant not in lab.CONTROLS, f"invalid variant in {path}")
+        for engine in (variant, *(lab.CONTROLS if variant == "go" else ("traefik", "caddy"))):
             if engine in lab.CONTROLS and not (path / engine).is_dir():
                 continue
             lab.check(engine not in runs, f"duplicate run for {engine}")
             runs[engine] = path / engine
-    lab.check(runs.keys() == COLUMNS.keys(), "need native, pooled, release, Traefik and Caddy")
+    columns = CURRENT_COLUMNS if "go" in runs else COLUMNS
+    lab.check(runs.keys() == columns.keys(), "need " + ", ".join(columns))
     return runs
 
 
 def tables(directories):
     runs = load_runs(directories)
-    data = [metrics(runs[name]) for name in COLUMNS]
+    columns = CURRENT_COLUMNS if "go" in runs else COLUMNS
+    data = [metrics(runs[name]) for name in columns]
     for title, case, details in [
         (
             "Fast routes",
@@ -125,8 +128,8 @@ def tables(directories):
     ]:
         yield "### " + title
         yield ""
-        yield "| Metric | " + " | ".join(COLUMNS.values()) + " |"
-        yield "| --- |" + " ---: |" * len(COLUMNS)
+        yield "| Metric | " + " | ".join(columns.values()) + " |"
+        yield "| --- |" + " ---: |" * len(columns)
         for label, *key in [
             ("Result", case, "result"),
             *details,

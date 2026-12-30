@@ -13,11 +13,6 @@ import (
 // TestPortOwnership keeps HTTPS and transport reservations independent across deployments.
 func TestPortOwnership(t *testing.T) {
 	tcp := route{Project: "shop", Listen: "tcp:9000", Upstream: "shop-web:7000"}
-	t.Setenv("INGRESS_ENGINE", "nginx")
-	if err := tcp.validate(); err == nil {
-		t.Fatal("legacy server accepted a transport route")
-	}
-	t.Setenv("INGRESS_ENGINE", "go")
 	for _, key := range []string{"other:42", "udp", "udp:01", "udp:0", "udp:65536", "tcp:80", "tcp:443", "tcp:18081", "tcp:1:2"} {
 		bad := tcp
 		bad.Listen = key

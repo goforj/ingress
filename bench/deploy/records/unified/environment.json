@@ -1,0 +1,10 @@
+{
+  "docker": "linux/amd64 29.10.2",
+  "cli": "v0.60.1-0.20261229063435-45ecefc76a88+dirty (45ecefc+dirty)",
+  "variant": "go",
+  "image": "sha256:c2cdadd95b3da644bb92cc8b77055617d2c2ffb5143c771cfde9e438efcdc6e1",
+  "go": "go version go1.27.0 darwin/arm64",
+  "source": "4c26a142a9e734eea9223e0cb42a8b32bdb4e0f3",
+  "dirty": false,
+  "driver": "37c336713e57daac61cd979622746fa931c4e195291bce22b24229f598cae9ae"
+}

@@ -4,7 +4,6 @@ go 1.26.0
 
 require (
 	github.com/goforj/ingress v0.0.0
-	github.com/goforj/ingress/pooled v0.0.0
 	github.com/valyala/fasthttp v1.84.0
 	golang.org/x/sys v0.51.0
 )
@@ -16,5 +15,3 @@ require (
 )
 
 replace github.com/goforj/ingress => ..
-
-replace github.com/goforj/ingress/pooled => ../pooled

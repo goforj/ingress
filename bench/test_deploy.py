@@ -127,6 +127,41 @@ class DeploymentTest(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "no Docker"):
             lab.save_samples("", "a", "b", target)
 
+    def test_current_comparison_inputs(self):
+        meta = dict.fromkeys(("docker", "cli", "go", "source", "driver"), "fixture")
+        meta.update(variant="go", dirty=False)
+        (self.path / "environment.json").write_text(json.dumps(meta))
+        with self.assertRaisesRegex(RuntimeError, "need go"):
+            replay.load_runs([self.path])
+        for name in lab.CONTROLS:
+            (self.path / name).mkdir()
+        self.assertEqual(set(replay.load_runs([self.path])), set(replay.CURRENT_COLUMNS))
+        with patch.object(replay, "metrics", return_value={}):
+            text = "\n".join(replay.tables([self.path]))
+        self.assertIn("| Metric | GoForj | Traefik | Caddy | NGINX |", text)
+
+    def test_nginx_static_control(self):
+        calls = []
+
+        def docker(*args, **kwargs):
+            calls.append(args)
+            return "0" if args[0] == "wait" else "fixture"
+
+        with contextlib.ExitStack() as stack, patch.object(lab, "run"), patch.object(
+            lab, "docker", docker
+        ), patch.object(lab, "network", return_value="private"):
+            lab.static_proxy(stack, self.path, {"shop": "shop-test", "ledger": "ledger-test"}, "nginx")
+        text = (self.path / "nginx/nginx.conf").read_text()
+        self.assertIn("http2 on;", text)
+        self.assertIn("server shop-test-web:3000;", text)
+        self.assertIn("server ledger-test-web:3000;", text)
+        self.assertIn("proxy_buffering off;", text)
+        commands = [args for args in calls if args[0] == "create"]
+        self.assertIn("nginx", commands[0])
+        self.assertIn("/fixture/nginx.conf", commands[0])
+        self.assertNotIn("-p", commands[0])
+        self.assertEqual(sum(args[:2] == ("network", "connect") for args in calls), 2)
+
     def test_comparison_inputs(self):
         def run(variant, **overrides):
             path = self.path / variant
@@ -139,7 +174,7 @@ class DeploymentTest(unittest.TestCase):
         native, pooled, release = map(run, ("native", "pooled", "release"))
         with self.assertRaisesRegex(RuntimeError, "need native"):
             replay.load_runs([native, pooled, release])
-        for engine in lab.CONTROLS:
+        for engine in ("traefik", "caddy"):
             (native / engine).mkdir()
         self.assertEqual(set(replay.load_runs([native, pooled, release])), set(replay.COLUMNS))
         with self.assertRaisesRegex(RuntimeError, "invalid variant"):
@@ -322,6 +357,27 @@ class DeploymentTest(unittest.TestCase):
                     report,
                 )
 
+    def test_unified_bootstrap_and_switch(self):
+        root = Path(__file__).parent / "deploy" / "records" / "unified"
+        meta = json.loads((root / "environment.json").read_text())
+        self.assertFalse(meta["dirty"])
+        self.assertEqual(meta["variant"], "go")
+        self.assertEqual(meta["image"], json.loads((root / "launch.json").read_text())[-1])
+        case = root / "go" / "switch"
+        events = json.loads((case / "run.json").read_text())["events"]
+        self.assertEqual(
+            list(events), ["upgrade", "upgraded", "reject", "rejected", "rollback", "reverted", "verified"]
+        )
+        rows, oom = replay.read_case(root / "go", "switch")
+        self.assertFalse(oom)
+        self.assertFalse(any(row["retries"] or replay.misses(row) for row in rows))
+        report = (root / "report.md").read_text()
+        for key, expected in (("offered", 1_055_000), ("http2", 263_750), ("post", 206_800)):
+            self.assertEqual(sum(row[key] for row in rows), expected)
+            self.assertIn(f"{expected:,}", report)
+        for row in rows:
+            self.assertIn(f"| {row['offered']:,} | {row['us'][2] / 1000:.3f} ms |", report)
+
     def test_pooled_bootstrap_used_the_pressure_test_image(self):
         root = Path(__file__).parent / "observations" / "forj-deploy-856b4f73"
         source = root / "pooled-cli"
@@ -341,13 +397,19 @@ class DeploymentTest(unittest.TestCase):
         root = Path(__file__).parent / "observations" / "forj-deploy-7cd30aa"
         runs = sorted(root.glob("run-*"))
         self.assertEqual(len(runs), 3)
-        page = (root.parents[2] / "BENCHMARKS.md").read_text()
-        self.assertIn("| Go native | 0 | 0 | 0 |", page)
-        self.assertIn("| Go pooled | 0 | 0 | 27,943 |", page)
-        self.assertIn("| Traefik | N/A | 0 | 556,603 |", page)
-        self.assertIn("| Caddy | N/A | 0 | 0 |", page)
-        self.assertIn("| NGINX | 4 | 63,957 | 0 |", page)
-        native = replay.load_runs(runs)["native"]
+        historical = replay.load_runs(runs)
+        expected = {
+            "native": ("0", "0", "0"),
+            "pooled": ("0", "0", "27,943"),
+            "traefik": ("N/A", "0", "556,603"),
+            "caddy": ("N/A", "0", "0"),
+            "release": ("4", "63,957", "0"),
+        }
+        for name, misses in expected.items():
+            stats = replay.metrics(historical[name])
+            actual = tuple(stats.get((case, "misses"), "N/A") for case in ("switch", "ramp", "pressure"))
+            self.assertEqual(actual, misses, name)
+        native = historical["native"]
         totals = [
             row
             for case in ("switch", "ramp", "pressure")
@@ -475,11 +537,11 @@ class DeploymentTest(unittest.TestCase):
     def test_default_launch_keeps_ports_private(self):
         record = Path(__file__).parent / "observations" / "forj-deploy-856b4f73" / "default"
         args = json.loads((record / "launch.json").read_text())
+        args[args.index("--stop-timeout"):args.index("--stop-timeout")] = ["-v", "/etc/forj:/etc/forj:ro"]
         env = {
             "LAB_DOCKER": "/bin/docker",
             "LAB_HOST": "ssh://lab",
             "LAB_OPTIONS": json.dumps(lab.proxy_options("private-network")),
-            "LAB_VARIANT": "native",
         }
         target = ["--host", env["LAB_HOST"]]
         with patch.object(bootstrap.subprocess, "check_output", return_value="edge\n") as execute:
@@ -509,52 +571,40 @@ class DeploymentTest(unittest.TestCase):
                 bootstrap.launch([*target, "build"], self.path, env)
             forward.assert_called_once_with("/bin/docker", ["/bin/docker", *target, "build"])
 
-    def test_pooled_launch_preserves_only_the_requested_variant(self):
+    def test_default_launch_rejects_legacy_pooled_label(self):
         record = Path(__file__).parent / "observations" / "forj-deploy-856b4f73"
-        args = json.loads((record / "default/launch.json").read_text())
         pooled = json.loads((record / "pooled-cli/launch.json").read_text())
-        env = bootstrap.environment(self.path, "docker@lab", lab.proxy_options("lab"), "pooled")
+        env = bootstrap.environment(self.path, "docker@lab", lab.proxy_options("lab"))
         target = ["--host", env["LAB_HOST"]]
-        label = "dev.goforj.ingress.variant=pooled"
-        with patch.object(bootstrap.subprocess, "check_output", return_value="edge\n") as execute:
+        with patch.object(bootstrap.subprocess, "check_output") as execute:
             with self.assertRaisesRegex(RuntimeError, "unexpected"):
-                bootstrap.launch([*target, *args], self.path, env)
-            with self.assertRaisesRegex(RuntimeError, "unexpected"):
-                bootstrap.launch([*target, *pooled], self.path, dict(env, LAB_VARIANT="native"))
-            execute.assert_not_called()
-            with contextlib.redirect_stdout(io.StringIO()):
                 bootstrap.launch([*target, *pooled], self.path, env)
-            create = execute.call_args_list[0].args[0]
-            self.assertIn(label, create)
-            self.assertNotIn("-p", create)
-            self.assertNotIn("forj-ingress-data:/data", create)
-            self.assertEqual(json.loads((self.path / "launch.json").read_text()), pooled)
+            execute.assert_not_called()
 
     def test_first_deployment_checks_selection_and_cleans_up_on_failure(self):
-        for mode in ("not-created", "error", "wrong-engine", "wrong-image", "native", "pooled"):
-            variant = "pooled" if mode == "pooled" else "native"
-            args = SimpleNamespace(host="docker@lab", output=self.path, variant=variant)
+        for mode in ("not-created", "error", "wrong-engine", "wrong-image", "go"):
+            args = SimpleNamespace(host="docker@lab", output=self.path)
             root = self.path / mode
             root.mkdir()
 
             def deploy(host, temp, name, *extra, env):
                 self.assertEqual((host, temp, name), (args.host, root, "shop"))
-                self.assertEqual(extra, ("--ingress", "pooled") if mode == "pooled" else ())
-                self.assertEqual(env["LAB_VARIANT"], variant)
+                self.assertEqual(extra, ())
+                self.assertEqual(env["LAB_HOST"], "ssh://" + host)
                 folder = root / "bootstrap"
                 if mode != "not-created":
                     (folder / "edge.id").write_text("edge")
                     (folder / "launch.json").write_text('["image"]')
                 if mode == "error":
                     raise RuntimeError("failed deployment")
-                return json.dumps({"proxy": "pooled" if mode == "wrong-engine" else variant})
+                return json.dumps({"proxy": "pooled" if mode == "wrong-engine" else "GoForj Ingress"})
 
             image = "other" if mode == "wrong-image" else "image"
             with self.subTest(mode=mode), patch.object(lab, "deploy_app", deploy), patch.object(
                 lab, "docker", return_value=image
             ) as docker:
                 with contextlib.ExitStack() as stack:
-                    if mode in ("native", "pooled"):
+                    if mode == "go":
                         result = lab.first_deployment(stack, root, "network", args)
                         self.assertEqual(result, ("edge", "image"))
                     else:
@@ -586,9 +636,8 @@ class DeploymentTest(unittest.TestCase):
         ]
         for args in (
             ["--variant", "release"],
-            ["--variant", "pooled"],
-            ["--variant", "native", "--controls"],
-            ["ramp", "--variant", "native"],
+            ["--variant", "go", "--controls"],
+            ["ramp", "--variant", "go"],
         ):
             for case in ("drain", "rollback-drain", "sqlite-drain", "postgres-drain"):
                 error = io.StringIO()

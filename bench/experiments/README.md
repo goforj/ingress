@@ -4,7 +4,7 @@
 
 [origin-read.patch](origin-read.patch) yields before reading an upstream reply when more than two requests per Go processor are pending. It preserves the standard parser, dialer, DNS cache and dial deadlines. The [four-proxy comparison](../records/tls-api-origin-read/comparison.md) used two five-second trials in opposite proxy orders. Mixed API throughput fell 8.0%, and HTTPS p99 latency rose 34.9%. The patch remains available for reproduction and is not applied to the image.
 
-From the repository root, record a baseline on your Linux Docker host. Apply the patch and rerun with the same driver.
+For this historical patch, use a clean [pre-v0.3.0 checkout](https://github.com/goforj/ingress/tree/89b36eb3ce7f74213a6f5c0c44c53c4c1952b616) with the original build flags. From its root, record a baseline on your Linux Docker host. Apply the patch and rerun with the same driver.
 
 ```sh
 ./bench/run --host docker@lab --pooled --cases tls api --seconds 5 --repeat 2 --record before-origin-read
@@ -20,7 +20,7 @@ git apply --reverse --unidiff-zero bench/experiments/origin-read.patch
 
 ## Idle connections in native Go
 
-The standard Go proxy keeps up to **128 idle upstream connections per route** for 30 seconds. We tried 512. That helped closely spaced bursts, but four busy routes could then hold 2,048 idle sockets on a shared host. We kept 128. This setting applies to the standard Go transport. The [pooled HTTP/1.1 preview](../../docs/docker.md#pooled-http11) has its own connection pool.
+The standard Go proxy keeps up to **128 idle upstream connections per route** for 30 seconds. We tried 512. That helped closely spaced bursts, but four busy routes could then hold 2,048 idle sockets on a shared host. We kept 128. This setting applies to the standard Go transport. The [HTTP/1.1 transport](../../docs/docker.md#http-behavior-and-limits) has its own connection pool.
 
 ### Continuous traffic
 
@@ -49,7 +49,7 @@ The [four-route test](native-idle/footprint.json) retained 512 sockets at the de
 
 ### Reproduce the experiment
 
-Run the [local diagnostics](../README.md#profile-persistent-tls-locally) with `GOMAXPROCS=2` for the burst and four-route tests. For the Linux comparison, use a clean checkout and run the commands below from its root. The [patch](native-idle/change.patch) changes the two idle limits and adds a reuse test. Applying it to [the diagnostic commit](https://github.com/goforj/ingress/commit/1cee32a8139392821170580ab90e993ca16028bd) recreates the exact source tree used for the 512 run. The 128 run predates the test-only diagnostics.
+Run the [local diagnostics](../README.md#profile-persistent-tls-locally) with `GOMAXPROCS=2` for the burst and four-route tests. For the Linux comparison, use the historical diagnostic checkout linked below and run the commands below from its root. The [patch](native-idle/change.patch) changes the two idle limits and adds a reuse test. Applying it to [the diagnostic commit](https://github.com/goforj/ingress/commit/1cee32a8139392821170580ab90e993ca16028bd) recreates the exact source tree used for the 512 run. The 128 run predates the test-only diagnostics.
 
 ```sh
 ./bench/run --host docker@lab --native --cases tls api --seconds 7 --repeat 4 --record before-idle

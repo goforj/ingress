@@ -282,8 +282,6 @@ def main():
                         "docker",
                         "build",
                         "--quiet",
-                        "--target",
-                        "pooled" if plan.get("pooled") else "native",
                         "-t",
                         network,
                         "-",

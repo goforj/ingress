@@ -13,7 +13,7 @@ docker inspect -f '{{index .Config.Labels "dev.goforj.proxy"}} {{.Image}}' forj-
 docker inspect -f '{{range .Mounts}}{{println .Name .Destination}}{{end}}' forj-ingress
 docker inspect -f '{{range $n, $_ := .NetworkSettings.Networks}}{{println $n}}{{end}}' forj-ingress
 docker exec forj-ingress ingress list
-docker build --target native -t forj-ingress:go .
+docker build -t forj-ingress:go .
 ```
 
 Confirm the owner is `nginx-v1` and the mount is `forj-ingress-data /data`. For custom installations, preserve your own port bindings, networks, aliases, issuer settings and trusted root. Leave the management label off standalone containers.
@@ -22,7 +22,7 @@ Go reads the saved routes. It obtains new certificates in `/data/certmagic` and 
 
 ## Switch during maintenance
 
-Drain writes and wait for long requests to finish. Keep the original container stopped for recovery. Stop at the first error. Never run both engines against the same volume at once.
+Drain writes and wait for long requests to finish. Keep the original container stopped for recovery. Stop at the first error. Only one running proxy can own the volume.
 
 ```sh
 docker stop -t 35 forj-ingress
@@ -61,27 +61,26 @@ Check each domain and app again. Keep the volume and backup. Once the migration 
 
 ## Update an existing Go image
 
-Use the same maintenance window, backup, route inventory and verification steps for either Go build. A regular `forj deploy` keeps the installed proxy.
+Use the same maintenance window, backup, route inventory and verification steps when upgrading from a previous release. A regular `forj deploy` keeps the installed proxy.
 
 **Check certificate storage before stopping the proxy.** Earlier previews used `/data/go-acme`. The first CertMagic build leaves that directory intact for rollback and needs a new certificate for every managed name. Check that the CA can validate each domain and that you have capacity for new orders. If you use [host TLS settings](https.md), prepare them before starting the replacement. Later CertMagic builds reuse the cache in `/data/certmagic` when the issuer and volume stay the same.
 
-Confirm the owner and variant. The example below uses the pooled image.
+Confirm the owner is `go-v1` and record the running image ID. Both v0.2.0 downloads upgrade to the same image. The new container needs only the owner label.
 
 ```sh
-docker inspect -f '{{index .Config.Labels "dev.goforj.proxy"}} {{index .Config.Labels "dev.goforj.ingress.variant"}}' forj-ingress
-# go-v1 pooled
-docker build --target pooled -t forj-ingress:pooled .
+docker inspect -f '{{index .Config.Labels "dev.goforj.proxy"}} {{.Image}}' forj-ingress
+docker build -t forj-ingress:go .
 ```
 
-Use the following commands in place of the NGINX cutover. For standard Go, build `--target native` with the tag `forj-ingress:go`, omit the variant label and use that tag in `docker run`.
+Keep the previous container for rollback. Preserve any additional port bindings or mounts from your inventory.
 
 ```sh
 docker stop -t 35 forj-ingress
 docker rename forj-ingress forj-ingress-previous
 docker run -d --pull=never --name forj-ingress \
-  --label dev.goforj.proxy=go-v1 --label dev.goforj.ingress.variant=pooled \
+  --label dev.goforj.proxy=go-v1 \
   --restart unless-stopped --stop-timeout 35 \
-  -p 80:80 -p 443:443 -v forj-ingress-data:/data -v /etc/forj:/etc/forj:ro forj-ingress:pooled
+  -p 80:80 -p 443:443 -v forj-ingress-data:/data -v /etc/forj:/etc/forj:ro forj-ingress:go
 ```
 
 Reconnect the project networks and verify every domain as above. To roll back, use `forj-ingress-previous` in place of `forj-ingress-nginx` in the rollback commands.

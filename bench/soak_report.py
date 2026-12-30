@@ -14,10 +14,21 @@ import charts
 from report import record_path
 
 ARCHIVE = Path(__file__).resolve().parent / "soaks"
-GO = ("native", "pooled")
-ENGINES = (*GO, "traefik", "caddy", "nginx")
+GO = ("native", "pooled", "go")
+ENGINES = ("native", "pooled", "traefik", "caddy", "nginx")
+CURRENT_ENGINES = ("go", "traefik", "caddy", "nginx")
 LABELS = ("GoForj native", "GoForj pooled", "Traefik", "Caddy", "NGINX")
 INTERVAL = 5
+
+
+def engines(plan):
+    """Select the saved image layout so historical five-image runs still replay."""
+    return CURRENT_ENGINES if "go" in plan["images"] else ENGINES
+
+
+def labels(names):
+    """Keep historical runtime names while naming the current image GoForj."""
+    return tuple({"go": "GoForj", **dict(zip(ENGINES, LABELS))}[name] for name in names)
 
 
 def samples(folder):
@@ -31,18 +42,19 @@ def load(folder, progress=False):
     """Only an explicit live preview may omit trailing minutes."""
     plan = json.loads((folder / "plan.json").read_text())
     minutes = plan["minutes"]
+    names = engines(plan)
     if (
         not 1 <= minutes <= 1440
-        or set(plan["image_ids"]) != set(ENGINES)
-        or len(set(plan["image_ids"].values())) != len(ENGINES)
-        or set(plan["images"]) != set(ENGINES)
+        or set(plan["image_ids"]) != set(names)
+        or len(set(plan["image_ids"].values())) != len(names)
+        or set(plan["images"]) != set(names)
     ):
-        raise ValueError("Expected five distinct proxy images and 1 to 1440 minutes")
+        raise ValueError("Expected distinct proxy images and 1 to 1440 minutes")
     data = samples(folder)
     if progress:
         data = data[: data.rfind(b"\n") + 1]
     lines = data.splitlines()
-    n = len(ENGINES)
+    n = len(names)
     if progress and len(lines) < (minutes + 1) * n:
         lines = lines[: len(lines) // n * n]
     if (
@@ -51,13 +63,13 @@ def load(folder, progress=False):
         or (not progress and len(lines) != (minutes + 1) * n)
     ):
         raise ValueError(
-            f"Expected startup plus {minutes} complete minutes for all five proxies"
+            f"Expected startup plus {minutes} complete minutes for all proxies"
         )
-    series = {e: [] for e in ENGINES}
+    series = {e: [] for e in names}
     for i, line in enumerate(lines):
         row = json.loads(line)
         minute, position = divmod(i, n)
-        engine = ENGINES[position]
+        engine = names[position]
         offset = row["time"] - (plan["start"] + minute * 60)
         if (
             row["engine"] != engine
@@ -202,10 +214,10 @@ def summarize(engine, rows):
     return metrics, notes, not (errors or checks or notes or kills)
 
 
-def table(data):
+def table(data, names=ENGINES):
     lines = [
-        "| Metric | " + " | ".join(LABELS) + " |",
-        "|---|---:|---:|---:|---:|---:|",
+        "| Metric | " + " | ".join(labels(names)) + " |",
+        "|---|" + "---:|" * len(names),
     ]
     for field in data[0]:
         lines.append(f"| {field} | " + " | ".join(col[field] for col in data) + " |")
@@ -215,7 +227,7 @@ def table(data):
 def traffic_errors(series):
     """Locate affected minutes without copying raw socket addresses into the report."""
     rows = []
-    for engine, label in zip(ENGINES, LABELS, strict=True):
+    for engine, label in zip(series, labels(series), strict=True):
         failures = {}
         for row in series[engine][1:]:
             for mode, entry in row["traffic"].items():
@@ -239,12 +251,13 @@ def traffic_errors(series):
 
 
 def report(plan, series):
-    minutes = len(series["native"]) - 1
+    names = engines(plan)
+    minutes = len(series[names[0]]) - 1
     live = minutes != plan["minutes"]
     numbers = []
     notes = []
     passed = True
-    for engine in ENGINES:
+    for engine in names:
         stats, issues, ok = summarize(engine, series[engine])
         numbers.append(stats)
         notes.extend(issues)
@@ -258,13 +271,17 @@ def report(plan, series):
         if plan["minutes"] == 1
         else f"{minutes:,} of {plan['minutes']:,} minutes"
     )
+    current = names == CURRENT_ENGINES
+    count = "four" if current else "five"
+    live_proxy = "GoForj" if current else "the Go images"
+    switch_target = "GoForj" if current else "both Go images"
     text = [
         "# Ingress soak test",
         f"**{state}.** {duration} from {start} UTC on Linux {plan['arch']}, Docker {plan['docker']}.",
-        "These clients sent traffic at fixed rates. All five proxies ran concurrently, each with one CPU and 256 MiB. Stock Caddy skipped the raw TCP and UDP checks. Only the Go images exercised HTTP/2 route switches and short-lived ACME certificates. Totals reflect those differences.",
-        table(numbers),
+        f"These clients sent traffic at fixed rates. All {count} proxies ran concurrently, each with one CPU and 256 MiB. Stock Caddy skipped the raw TCP and UDP checks. Only {live_proxy} exercised HTTP/2 route switches and short-lived ACME certificates. Totals reflect those differences.",
+        table(numbers, names),
         *notes,
-        "Each five-minute cycle included a ten-second burst and an upstream switch on both Go images. A switch window must include both backend names. Each later minute must show only the selected name. A certificate renewal counts when the live certificate has a later expiry.",
+        f"Each five-minute cycle included a ten-second burst and an upstream switch on {switch_target}. A switch window must include both backend names. Each later minute must show only the selected name. A certificate renewal counts when the live certificate has a later expiry.",
         "Memory and socket figures are minute samples. The opening and closing memory figures are medians. CPU includes management requests. API latency is the p99 of successful requests in each minute. The driver skips missed ticks when a reply runs late.",
         *traffic_errors(series),
     ]
@@ -277,7 +294,7 @@ def artifacts(folder):
     text, passed = report(plan, series)
     memory = {
         label: [row["anon_bytes"] / 1048576 for row in series[engine][1:]]
-        for engine, label in zip(ENGINES, LABELS)
+        for engine, label in zip(series, labels(series))
     }
     window = memory_window(plan["minutes"])
     summary = {name: memory_values(values, window) for name, values in memory.items()}
@@ -286,7 +303,7 @@ def artifacts(folder):
         "\n## Memory over time\n\n"
         "<picture>\n"
         '  <source media="(max-width: 600px)" srcset="memory-compact.svg">\n'
-        '  <img src="memory.svg" alt="Anonymous memory in MiB for all five proxies, sampled once per minute.">\n'
+        f'  <img src="memory.svg" alt="Anonymous memory in MiB for all {"four" if "go" in series else "five"} proxies, sampled once per minute.">\n'
         "</picture>\n\n"
         f"[Full timeline](memory.svg) · [Images and driver](plan.json) · [Minute samples]({raw})\n"
     )

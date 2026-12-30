@@ -31,7 +31,7 @@ var capacityOutput = flag.String("capacity-output", "", "empty directory for an 
 var capacityClients = flag.Int("capacity-clients", 512, "persistent HTTP/1.1 TLS clients (1 to 2048)")
 var capacityDuration = flag.Duration("capacity-duration", 6*time.Second, "profile duration after every client receives a valid response")
 var capacityProcs = flag.Int("capacity-procs", 2, "Go processors in the isolated proxy process")
-var capacityIdleConns = flag.Int("capacity-idle-conns", 0, "native-only idle origin limit override (0 keeps the production default)")
+var capacityIdleConns = flag.Int("capacity-idle-conns", 0, "isolate the standard transport with an idle origin limit (0 profiles Ingress)")
 var capacityIdleWait = flag.Duration("capacity-idle-wait", 0, "optional idle interval after closing the load clients")
 
 // capacityOriginBudget bounds connection churn on a shared developer workstation.
@@ -102,8 +102,8 @@ func (o capacityOptions) prepare() error {
 	if o.Output == "" || o.Clients < 1 || o.Clients > 2048 || o.Duration <= 0 || o.Procs < 1 {
 		return errors.New("provide capacity-output, 1 to 2048 clients, a positive duration and at least one processor")
 	}
-	if o.IdleConns < 0 || o.IdleConns > 2048 || o.IdleWait < 0 || (o.IdleConns != 0 && capacityVariant != "native") {
-		return errors.New("idle overrides require native mode, at most 2048 connections and a nonnegative wait")
+	if o.IdleConns < 0 || o.IdleConns > 2048 || o.IdleWait < 0 {
+		return errors.New("use 0 to 2048 idle connections and a nonnegative wait")
 	}
 	if err := os.MkdirAll(o.Output, 0750); err != nil {
 		return err
@@ -116,6 +116,51 @@ func (o capacityOptions) prepare() error {
 		return errors.New("capacity-output must be empty")
 	}
 	return nil
+}
+
+// referenceProxy measures the standard transport in isolation when comparing idle limits.
+func referenceProxy(t *testing.T, origin string, idleConns int) (string, *tls.Config) {
+	t.Helper()
+	e := new(edge)
+	if err := e.publish([]route{{Project: "app", Domain: "example.com", Upstream: "origin:7000"}}); err != nil {
+		t.Fatal(err)
+	}
+	p := e.current.Load().hosts["example.com"]
+	transport := p.Transport.(*http.Transport)
+	transport.MaxIdleConns = idleConns
+	transport.MaxIdleConnsPerHost = idleConns
+	transport.DialContext = func(ctx context.Context, network, _ string) (net.Conn, error) {
+		return new(net.Dialer).DialContext(ctx, network, origin)
+	}
+	t.Cleanup(p.closeIdle)
+	s := httptest.NewUnstartedServer(e)
+	s.Config.ReadHeaderTimeout = 10 * time.Second
+	s.Config.IdleTimeout = time.Minute
+	s.StartTLS()
+	t.Cleanup(s.Close)
+	cfg := s.Client().Transport.(*http.Transport).TLSClientConfig.Clone()
+	cfg.ServerName = "example.com"
+	return s.Listener.Addr().String(), cfg
+}
+
+// variant labels isolated Go transport measurements separately from the production server.
+func (o capacityOptions) variant() string {
+	if o.IdleConns > 0 {
+		return "transport-reference"
+	}
+	return "ingress"
+}
+
+// capacityProxy uses the shipping TLS server unless a test specifically measures idle limits.
+func capacityProxy(t *testing.T, origin string, idleConns int) (string, *tls.Config) {
+	t.Helper()
+	if idleConns != 0 {
+		return referenceProxy(t, origin, idleConns)
+	}
+	e, addr, cfg, _ := testTLSEdge(t)
+	publishFixture(t, e, "origin", origin)
+	t.Cleanup(e.current.Load().hosts["example.com"].closeIdle)
+	return addr, cfg
 }
 
 // TestNativeCapacityProfile saves profiles only when explicitly requested by the developer.
@@ -221,7 +266,7 @@ func runCapacityProfile(t *testing.T, options capacityOptions) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cmd.Env = append(os.Environ(), "INGRESS_ENGINE=go", "INGRESS_ACME_DIRECTORY="+defaultIssuer, "INGRESS_CAPACITY_CHILD="+options.Output, "INGRESS_CAPACITY_OPTIONS="+string(encoded), "INGRESS_CAPACITY_ORIGIN="+origin.Listener.Addr().String())
+	cmd.Env = append(os.Environ(), "INGRESS_ACME_DIRECTORY="+defaultIssuer, "INGRESS_CAPACITY_CHILD="+options.Output, "INGRESS_CAPACITY_OPTIONS="+string(encoded), "INGRESS_CAPACITY_ORIGIN="+origin.Listener.Addr().String())
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	input, err := cmd.StdinPipe()
@@ -407,7 +452,7 @@ func runCapacityProfile(t *testing.T, options capacityOptions) {
 		CPUSystem           int64           `json:"cpu_system_ns"`
 	}{
 		capacityMemory:      memory,
-		Variant:             capacityVariant,
+		Variant:             options.variant(),
 		Go:                  runtime.Version(),
 		OS:                  runtime.GOOS,
 		Arch:                runtime.GOARCH,
@@ -434,7 +479,7 @@ func runCapacityProfile(t *testing.T, options capacityOptions) {
 	if err := os.WriteFile(filepath.Join(options.Output, "result.json"), append(data, '\n'), 0600); err != nil {
 		t.Fatal(err)
 	}
-	t.Logf("%s: %d persistent TLS clients, %d verified replies, heap %.2f MiB, stacks %.2f MiB", capacityVariant, options.Clients, verified.Load(), float64(memory.HeapAlloc)/(1<<20), float64(memory.StackInuse)/(1<<20))
+	t.Logf("%s: %d persistent TLS clients, %d verified replies, heap %.2f MiB, stacks %.2f MiB", options.variant(), options.Clients, verified.Load(), float64(memory.HeapAlloc)/(1<<20), float64(memory.StackInuse)/(1<<20))
 }
 
 // capacitySource records unavailable Git metadata explicitly when testing a source archive.
@@ -490,7 +535,7 @@ func TestNativeCapacityProfileSmoke(t *testing.T) {
 	if err := json.Unmarshal(data, &result); err != nil {
 		t.Fatal(err)
 	}
-	if result.Variant != capacityVariant || result.Clients != 2 || result.Verified < 2 || result.Errors != 0 || result.HeapAlloc == 0 || result.StackInuse == 0 || result.RuntimeBytes < result.HeapInuse || result.P99 <= 0 || result.P99 > 500000 {
+	if result.Variant != "ingress" || result.Clients != 2 || result.Verified < 2 || result.Errors != 0 || result.HeapAlloc == 0 || result.StackInuse == 0 || result.RuntimeBytes < result.HeapInuse || result.P99 <= 0 || result.P99 > 500000 {
 		t.Fatal(string(data))
 	}
 	if result.AfterLoad.HeapAlloc == 0 || result.AfterIdle == nil || result.AfterIdle.HeapAlloc == 0 || result.Origins < 1 || result.Open < 0 || result.Open > result.Origins {
@@ -566,8 +611,8 @@ func TestNativeCapacityOptions(t *testing.T) {
 	}
 	withIdle := valid
 	withIdle.IdleConns = 128
-	if err := withIdle.prepare(); (capacityVariant == "native") != (err == nil) {
-		t.Fatal("invalid idle override policy", capacityVariant, err)
+	if err := withIdle.prepare(); err != nil {
+		t.Fatal(err)
 	}
 	path := filepath.Join(valid.Output, "existing")
 	if err := os.WriteFile(path, []byte("preserve"), 0600); err != nil {

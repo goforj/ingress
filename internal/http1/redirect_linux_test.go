@@ -1,4 +1,4 @@
-package pooled
+package http1
 
 import (
 	"bufio"
@@ -112,7 +112,7 @@ func TestRedirectListenerHandoff(t *testing.T) {
 		resp.SetBodyString("redirect")
 		return true
 	})
-	for _, mode := range []string{"ordinary", "split", "pipeline", "body", "long", "unknown", "reload"} {
+	for _, mode := range []string{"ordinary", "split", "pipeline", "body", "long", "oversized", "unknown", "reload"} {
 		t.Run(mode, func(t *testing.T) {
 			c := redirectDial(t, addr)
 			r := bufio.NewReader(c)
@@ -135,9 +135,14 @@ func TestRedirectListenerHandoff(t *testing.T) {
 			case "body":
 				req = "POST /next HTTP/1.1\r\nHost: fast.test\r\nContent-Length: 4\r\n\r\ndata"
 				body = "POST /next data"
-			case "long":
-				req = "GET /next HTTP/1.1\r\nHost: fast.test\r\nX-Large: " + strings.Repeat("x", 5000) + "\r\n\r\n"
-				status, body = 431, "Too big request header"
+			case "long", "oversized":
+				size := 12 << 10
+				status, body = 308, "redirect"
+				if mode == "oversized" {
+					size = headerBuffer + 1
+					status, body = 431, "Too big request header"
+				}
+				req = "GET /next HTTP/1.1\r\nHost: fast.test\r\nX-Large: " + strings.Repeat("x", size) + "\r\n\r\n"
 			case "unknown":
 				req = strings.ReplaceAll(req, "fast.test", "unknown.test")
 			case "reload":

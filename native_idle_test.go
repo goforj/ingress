@@ -1,4 +1,4 @@
-//go:build !pooled && (linux || darwin)
+//go:build linux || darwin
 
 package main
 
@@ -226,7 +226,6 @@ func TestNativeOriginBursts(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	t.Setenv("INGRESS_ENGINE", "go")
 	t.Setenv("INGRESS_ACME_DIRECTORY", defaultIssuer)
 	var results []originBurstResult
 	for _, limit := range limits {
@@ -281,7 +280,6 @@ func TestNativeIdleFootprint(t *testing.T) {
 	if fdLimit.Cur < uint64(2*routeCount*clients+128) {
 		t.Fatal("insufficient descriptors for both loopback endpoints")
 	}
-	t.Setenv("INGRESS_ENGINE", "go")
 	t.Setenv("INGRESS_ACME_DIRECTORY", defaultIssuer)
 	if *capacityOutput != "" {
 		if err := (capacityOptions{Output: *capacityOutput, Clients: clients, Duration: time.Millisecond, Procs: 2}).prepare(); err != nil {

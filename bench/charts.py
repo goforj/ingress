@@ -72,10 +72,9 @@ def chart(title, heading, direction, columns, *, compact=False):
     )
     width, height = (400, 508) if compact else (960, 254)
     lines = panel(
-        width, height, title, f"GoForj uses the pooled Go image. {desc}",
+        width, height, title, desc,
         style="""
     .go .key, .go .value { font-weight: 600 }
-    .variant { font-size: 15px; font-weight: 400 }
     .key { letter-spacing: -.15px }""",
     )
     render = stacked if compact else side_by_side
@@ -90,9 +89,8 @@ def bars(x, y, width, fraction):
     ]
 
 
-def proxy_label(key, name, x, y):
-    variant = '<tspan class="variant" dx="6">pooled</tspan>' if key == "go" else ""
-    return f'    <text x="{x}" y="{y}" class="key">{name}{variant}</text>'
+def proxy_label(name, x, y):
+    return f'    <text x="{x}" y="{y}" class="key">{name}</text>'
 
 
 def side_by_side(heading, direction, columns):
@@ -107,7 +105,7 @@ def side_by_side(heading, direction, columns):
         ]
     for i, (key, name) in enumerate(NAMES.items()):
         y = 105 + 41 * i
-        lines += [f'  <g class="{key}">', proxy_label(key, name, 26, y)]
+        lines += [f'  <g class="{key}">', proxy_label(name, 26, y)]
         for x, (_, _, values) in zip(starts, columns, strict=True):
             value, fraction = values[i]
             lines += [
@@ -137,7 +135,7 @@ def stacked(heading, direction, columns):
             value, fraction = values[i]
             y = 106 + 27 * i + 151 * j
             lines += [
-                proxy_label(key, name, 18, y),
+                proxy_label(name, 18, y),
                 *bars(150, y - 10, 140, fraction),
                 f'    <text x="382" y="{y}" class="value" text-anchor="end">{value}</text>',
             ]

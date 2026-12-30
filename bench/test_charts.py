@@ -12,7 +12,7 @@ from proxies import NAMES
 
 class Charts(unittest.TestCase):
     def test_transport_rows_use_matching_trials_and_verified_rates(self):
-        sweep = readme.ROOT / readme.SWEEP
+        sweep = readme.ROOT / readme.HISTORICAL_TRANSPORTS
         base, host, _ = report.load(sweep)
         guide = readme.GUIDE.read_text()
         for mode in ("tcp", "udp"):
@@ -34,21 +34,24 @@ class Charts(unittest.TestCase):
                     self.assertEqual(guide.count(row.replace(mode, label, 1)), 1)
 
     def test_headline_uses_the_same_build_as_the_chart(self):
-        _, groups, redirects = readme.confirmations()
+        plan, groups = readme.confirmations()
         summary = readme.README.read_text().partition("## Benchmarks")[2]
-        self.assertIn("(docs/docker.md#pooled-http11)", summary)
+        self.assertNotIn("pooled", summary.lower())
         self.assertIn('href="BENCHMARKS.md"', summary)
-        peak = report.cell(redirects[-1][1]["http", "go"], "rate")
-        self.assertIn(f"{peak} HTTP redirects per second", summary)
-        go = report.measurement(groups["tls", "go"], "rate")
-        nginx = report.measurement(groups["tls", "nginx"], "rate")
-        self.assertLess(abs(go / nginx - 1), 0.004)
+        self.assertIn("throughput.svg", summary)
+        self.assertEqual(plan["runtime"], "go")
+        for path, svg in readme.figures(plan, groups).items():
+            self.assertNotIn("pooled", svg.lower())
+            if path.stem.startswith("throughput"):
+                for mode in ("http", "tls", "api"):
+                    self.assertIn(report.cell(groups[mode, "go"], "rate"), svg)
+                    self.assertIn(f"{plan['cases'][mode]} clients", svg)
 
     def test_values_and_lengths(self):
-        plan, api, redirects = readme.confirmations()
+        plan, api = readme.confirmations()
         sources = {
             "throughput.svg": [
-                (redirects[-1][1], "http", "rate"),
+                (api, "http", "rate"),
                 (api, "api", "rate"),
                 (api, "tls", "rate"),
             ],
@@ -56,7 +59,7 @@ class Charts(unittest.TestCase):
                 (api, "api", field) for field in ("p99_us", "cpu_seconds", "peak_bytes")
             ],
         }
-        for path, svg in readme.figures(plan, api, redirects).items():
+        for path, svg in readme.figures(plan, api).items():
             with self.subTest(path=path):
                 reference = f'docs/images/{path.name}"'
                 self.assertIn(reference, readme.RESULTS.read_text())
@@ -120,21 +123,24 @@ class Charts(unittest.TestCase):
         self.assertIn(plan["commit"], section)
         self.assertIn(f"{plan['repeat']} trials per proxy", section)
 
-    def test_sweep_requires_a_clean_pooled_run_with_all_controls_and_workloads(self):
+    def test_sweep_requires_the_same_clean_image_and_all_workloads(self):
         args = readme.confirmations()
         plan, host, rows = report.load(readme.ROOT / readme.SWEEP)
-        for change in ({"dirty": True}, {"pooled": False}, {"schema": 1}, {"cases": {}}):
+        for change in (
+            {"dirty": True}, {"pooled": True}, {"runtime": None}, {"profile": True},
+            {"schema": 1}, {"cases": {}}, {"native_image": "other"}, {"controls": {}},
+            {"workload": "other"},
+        ):
             with self.subTest(change=change), patch.object(
                 report, "load", return_value=(plan | change, host, rows)
             ):
-                with self.assertRaisesRegex(ValueError, "clean pooled sweep"):
+                with self.assertRaisesRegex(ValueError, "clean sweep"):
                     readme.snapshot(*args)
 
     def test_rate_tables_match_the_copyable_values(self):
         section, tables = readme.snapshot(*readme.confirmations())
         for name, heading, count in (
-            ("requests", "Requests/s", 2),
-            ("redirects", "Redirects/s", 3),
+            ("requests", "Requests/s", 3),
             ("workloads", "Operations/s", 10),
             ("workloads-compact", "Operations/s", 10),
         ):
@@ -198,7 +204,7 @@ class Charts(unittest.TestCase):
                 charts.rate_table("Rates", "Ops/s", labels, rows)
 
     def test_missing_failed_and_zero_samples(self):
-        _, groups, _ = readme.confirmations()
+        _, groups = readme.confirmations()
         with self.assertRaisesRegex(ValueError, "Unverified"):
             charts.column("", "", {}, "api", "rate")
         groups["api", "go"][0]["errors"] = 1
@@ -210,49 +216,40 @@ class Charts(unittest.TestCase):
         _, _, values = charts.column("", "", groups, "tls", "cpu_seconds")
         self.assertEqual(values, [("0.00", 0.0)] * len(NAMES))
 
-    def test_supplied_tls_requires_both_images_and_verified_samples(self):
-        base = report.load(readme.ROOT / "records/certmagic-native")
-        plan, host, rows = report.load(readme.ROOT / "records/certmagic-pooled")
-        section = readme.supplied_tls()
-        self.assertIn(section, readme.RESULTS.read_text())
-        for changes in ({"pooled": False}, {"commit": "other"}, {"dirty": True}, {}):
-            samples = rows if changes else [dict(rows[0], errors=1)]
-            with (
-                self.subTest(changes=changes),
-                patch.object(report, "load", side_effect=[base, (plan | changes, host, samples)]),
-                self.assertRaisesRegex(ValueError, "verified standard and pooled"),
-            ):
-                readme.supplied_tls()
-
-    def test_require_clean_pooled_source(self):
-        base, host, samples = report.load(readme.ROOT / "records/tls-api-stable")
-        for changes in ({"pooled": False}, {"dirty": True}, {}):
-            rows = samples if changes else [dict(samples[0], errors=1)]
-            with (
-                self.subTest(changes=changes),
-                patch.object(report, "load", return_value=(base | changes, host, rows)),
-                self.assertRaisesRegex(ValueError, "clean, verified"),
-            ):
-                readme.confirmations()
+    def test_require_clean_default_build_for_both_runs(self):
+        now = report.load(readme.ROOT / readme.FEATURED)
+        base = report.load(readme.ROOT / readme.BASELINE)
+        changes = [
+            {"pooled": True}, {"runtime": None}, {"dirty": True}, {"profile": True},
+            {"native_image": None}, {"cases": {"http": 64}}, {},
+        ]
+        for previous in (False, True):
+            plan, host, samples = base if previous else now
+            for change in changes:
+                rows = samples if change else [dict(samples[0], errors=1)]
+                invalid = (plan | change, host, rows)
+                sources = [now, invalid] if previous else [invalid, base]
+                with (
+                    self.subTest(previous=previous, change=change),
+                    patch.object(report, "load", side_effect=sources),
+                    self.assertRaisesRegex(ValueError, "clean, verified"),
+                ):
+                    readme.confirmations()
 
     def test_reject_incompatible_comparisons(self):
-        base = report.load(readme.ROOT / "records/tls-api-stable")
-        plan, host, rows = report.load(readme.ROOT / "records/redirect-4-stable")
+        now = report.load(readme.ROOT / readme.FEATURED)
+        plan, host, rows = report.load(readme.ROOT / readme.BASELINE)
         variants = [
             (plan, {}, rows),
-            (plan, host, [dict(rows[0], errors=1)]),
-            (plan | {"dirty": True}, host, rows),
-            (plan | {"cases": {"http": 8}}, host, rows),
-            *(
-                (plan | {key: None}, host, rows)
-                for key in ("controls", "pooled", "native_image", "workload")
-            ),
+            (plan | {"started": "unrelated"}, host, rows),
+            (plan | {"cases": plan["cases"] | {"http": 8}}, host, rows),
+            *((plan | {key: None}, host, rows) for key in ("controls", "repeat", "workload")),
         ]
         for i, variant in enumerate(variants):
             with (
                 self.subTest(variant=i),
-                patch.object(report, "load", side_effect=[base, variant]),
-                self.assertRaisesRegex(ValueError, "Inconsistent redirect"),
+                patch.object(report, "load", side_effect=[now, variant]),
+                self.assertRaises(ValueError),
             ):
                 readme.confirmations()
 

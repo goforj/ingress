@@ -5,7 +5,6 @@ from pathlib import Path
 import charts
 import report
 import soak_report
-from deploy import replay
 from proxies import NAMES
 
 ROOT = Path(__file__).resolve().parent
@@ -13,9 +12,10 @@ README = ROOT.parent / "README.md"
 RESULTS = ROOT.parent / "BENCHMARKS.md"
 IMAGES = ROOT.parent / "docs" / "images"
 GUIDE = ROOT / "README.md"
-CLIENTS = (4, 64, 512)
-SWEEP = "observations/pooled-sweep-486fcca"
-DEPLOY = "observations/forj-deploy-7cd30aa"
+FEATURED = "records/unified"
+BASELINE = "records/before-unified"
+SWEEP = "observations/unified-workloads"
+HISTORICAL_TRANSPORTS = "observations/pooled-sweep-486fcca"
 
 
 def row(label, cells):
@@ -58,31 +58,28 @@ def details(cases, heading, summary, method):
 
 
 def confirmations():
-    """Keep the headline runs on one clean build, workload and proxy lineup."""
-    base, host, samples = report.load(ROOT / "records/tls-api-stable")
-    if not base["pooled"] or base["dirty"] or not all(map(report.passed, samples)):
-        raise ValueError("Use a clean, verified pooled run for the README")
-    redirects = []
-    for clients in CLIENTS:
-        record = f"records/redirect-{clients}-stable"
-        plan, machine, rows = report.load(ROOT / record)
+    """Require a matched comparison of two clean, unmodified Docker builds."""
+    plan, host, samples = report.load(ROOT / FEATURED)
+    previous, machine, before = report.load(ROOT / BASELINE)
+    for source, rows in ((plan, samples), (previous, before)):
         if (
-            machine != host
-            or plan["dirty"]
-            or plan["cases"] != {"http": clients}
+            source.get("runtime") != "go"
+            or source.get("pooled")
+            or source["dirty"]
+            or source["profile"]
+            or not source.get("native_image")
+            or set(source["cases"]) != {"http", "tls", "api"}
+            or not rows
             or not all(map(report.passed, rows))
-            or any(
-                plan[key] != base[key]
-                for key in ("controls", "pooled", "native_image", "workload")
-            )
         ):
-            raise ValueError(f"Inconsistent redirect comparison in {record}")
-        label = f"[{clients} clients](bench/{record}/comparison.md)"
-        redirects.append((label, report.group(rows), "http"))
-    return base, report.group(samples), redirects
+            raise ValueError("Use a clean, verified release build for the README")
+    report.check_plan(plan, previous)
+    if machine != host or (ROOT / FEATURED / "baseline.txt").read_text().strip() != previous["started"]:
+        raise ValueError("Use the recorded baseline on the same host")
+    return plan, report.group(samples)
 
 
-def figures(plan, groups, redirects):
+def figures(plan, groups):
     api, tls = plan["cases"]["api"], plan["cases"]["tls"]
     comparisons = {
         "throughput": (
@@ -91,7 +88,7 @@ def figures(plan, groups, redirects):
             "Higher is better",
             [
                 charts.column(
-                    "HTTP redirects", "512 clients", redirects[-1][1], "http", "rate"
+                    "HTTP redirects", f"{plan['cases']['http']} clients", groups, "http", "rate"
                 ),
                 charts.column("Mixed API", f"{api} clients", groups, "api", "rate"),
                 charts.column("HTTPS · 1 KiB", f"{tls} clients", groups, "tls", "rate"),
@@ -117,10 +114,11 @@ def figures(plan, groups, redirects):
     }
 
 
-def snapshot(plan, groups, redirects):
+def snapshot(plan, groups):
     """Pair the copyable tables with phone-sized versions of the same cells."""
     api, tls = plan["cases"]["api"], plan["cases"]["tls"]
     workloads = [
+        (f"Redirects, {plan['cases']['http']} clients", groups, "http"),
         (f"Mixed API, {api} clients", groups, "api"),
         (f"HTTPS, {tls} clients", groups, "tls"),
     ]
@@ -141,45 +139,35 @@ def snapshot(plan, groups, redirects):
     if (
         full["schema"] != 2
         or full["dirty"]
-        or not full.get("pooled")
+        or full.get("runtime") != "go"
+        or full.get("pooled")
+        or full["profile"]
+        or any(full[key] != plan[key] for key in ("controls", "native_image", "workload"))
         or full["cases"].keys() != labels.keys()
     ):
-        raise ValueError("Select a clean pooled sweep with all ten workloads")
+        raise ValueError("Select a clean sweep of the same image and all ten workloads")
     cases = [(label, sweep, mode) for mode, (_, label) in labels.items()]
     verified = sum(all(map(report.passed, sweep[key, "go"])) for key in labels)
     source = full["commit"]
-    few, normal, busy = (label for label, _, _ in redirects)
     section = "\n\n".join(
         [
-            "### Mixed API and persistent HTTPS",
-            f"With {api} API clients, pooled GoForj led on throughput and used the least CPU per request. "
-            "NGINX had the lowest p99 latency and peak memory. Their persistent HTTPS rates were within 0.4% of each other.",
+            "### Request latency and resource use",
+            f"The mixed API test ran {api} clients. Each client made two GETs, a 4 KiB POST and a request for a missing resource.",
             """<picture>
   <source media="(max-width: 600px)" srcset="docs/images/mixed-api-compact.svg">
-  <img src="docs/images/mixed-api.svg" alt="Mixed API results for pooled GoForj, Traefik, Caddy and NGINX. Lower values are better. Exact values follow in the tables.">
+  <img src="docs/images/mixed-api.svg" alt="Mixed API latency, CPU per request and peak memory. Exact values follow in the tables.">
 </picture>""",
             details(
                 workloads,
                 "Requests/s",
-                "API and HTTPS rates, latency, CPU and memory",
-                f"Each API client cycled through two GETs, a 4 KiB POST and a missing resource. "
-                f"The HTTPS test used {tls} clients fetching 1 KiB responses over persistent TLS 1.3 connections. "
-                f"Both used HTTP/1.1. The [two {plan['seconds']}-second trials](bench/records/tls-api-stable/report.md) "
-                "reversed the proxy order. [Compact rate table](docs/images/requests.svg)",
-            ),
-            "### HTTP redirects with the pooled listener",
-            f"NGINX led at {few}. GoForj led at {normal} and {busy}.",
-            "![Verified HTTP redirects per second for each proxy at 4, 64 and 512 clients. Bold marks the highest rate.](docs/images/redirects.svg)",
-            details(
-                redirects,
-                "Redirects/s",
-                "Redirect rates, latency, CPU and memory",
-                "The [redirect tests](bench/README.md#shared-redirect-workers) ran two four-second trials at four clients "
-                "and four eight-second trials at each higher count. The client checked each destination and status code. "
-                "Traefik returned 301 and the others returned 308.",
+                "Redirect, API and HTTPS rates, latency, CPU and memory",
+                f"The [featured run](bench/{FEATURED}/report.md) used {plan['repeat']} trials of {plan['seconds']} seconds per proxy "
+                f"and alternated their order. The HTTPS test used {tls} persistent HTTP/1.1 clients fetching 1 KiB replies over TLS 1.3. "
+                "The redirect client verified the destination and status code (301 for Traefik, 308 for the others). "
+                f"[Compact rate table](docs/images/requests.svg) · [Before and after](bench/{FEATURED}/comparison.md)",
             ),
             "### Complete workload sweep",
-            f"The [pooled build](https://github.com/goforj/ingress/commit/{source}) passed {verified} of {len(labels)} workloads "
+            f"The [Ingress build](https://github.com/goforj/ingress/commit/{source}) passed {verified} of {len(labels)} workloads "
             f"in a [separate run](bench/{SWEEP}/report.md) with {full['repeat']} trials per proxy. "
             "Bold marks the highest rate in each row. The last row counts connections that still responded after the idle interval.",
             """<picture>
@@ -196,13 +184,7 @@ def snapshot(plan, groups, redirects):
     )
     return section, {
         IMAGES / "requests.svg": charts.rate_table(
-            "Requests per second", "Req/s", ["API", "HTTPS"], cells(workloads)
-        ),
-        IMAGES / "redirects.svg": charts.rate_table(
-            "HTTP redirects per second by client count",
-            "Clients",
-            list(map(str, CLIENTS)),
-            cells(redirects),
+            "Requests per second", "Req/s", ["Redirect", "API", "HTTPS"], cells(workloads)
         ),
         IMAGES / "workloads.svg": charts.rate_table(
             "Operations per second and idle connection counts",
@@ -229,100 +211,26 @@ def replace_section(text, name, body):
 
 def guide_tables():
     """Use the same failure rules for the guide, comparison and individual reports."""
-    builds = {
-        "standard": report.group(report.load(ROOT / "records/native-idle-128")[2]),
-        "pooled": report.group(report.load(ROOT / "records/pooled-vs-native")[2]),
-    }
-    images = [
-        (f"{label}, {build}", groups, mode)
-        for mode, label in (("tls", "HTTPS"), ("api", "Mixed API"))
-        for build, groups in builds.items()
-    ]
     transports = []
     for mode in ("tcp", "udp"):
-        for source in (f"records/pooled-{mode}-4", f"records/pooled-{mode}-64", SWEEP):
+        for source in (f"records/pooled-{mode}-4", f"records/pooled-{mode}-64", HISTORICAL_TRANSPORTS):
             plan, _, rows = report.load(ROOT / source)
             count = plan["cases"][mode]
             label = f"[{mode.upper()}, {count:,}]({source}/report.md)"
             transports.append((label, report.group(rows), mode))
-    text = replace_section(GUIDE.read_text(), "images", table("Workload", images))
-    return replace_section(text, "transports", table("Clients", transports))
-
-
-def supplied_tls():
-    """Compare the same certificate and client workload on both deployable Go builds."""
-    standard, machine, first = report.load(ROOT / "records/certmagic-native")
-    pooled, host, second = report.load(ROOT / "records/certmagic-pooled")
-    report.check_plan(pooled, standard)
-    if (
-        machine != host
-        or standard["commit"] != pooled["commit"]
-        or standard["dirty"]
-        or pooled["dirty"]
-        or not standard["native"]
-        or standard["pooled"]
-        or not pooled["pooled"]
-        or not all(map(report.passed, first + second))
-    ):
-        raise ValueError("Use verified standard and pooled images from one clean revision")
-    builds = {"standard": report.group(first), "pooled": report.group(second)}
-    cases = [
-        (f"{label}, {build}", groups, mode)
-        for mode, label in (("tls", "HTTPS requests/s"), ("churn", "New TLS connections/s"))
-        for build, groups in builds.items()
-    ]
-    return "\n\n".join(
-        [
-            "<details>\n<summary>Standard and pooled Go with a supplied certificate</summary>",
-            f"Both [Go builds](https://github.com/goforj/ingress/commit/{pooled['commit']}), Traefik, Caddy and NGINX served the same PEM certificate. The measurements exclude issuance and renewal.",
-            table("Median rate", cases),
-            f"The tests reused {pooled['cases']['tls']} connections for {pooled['seconds']} seconds or opened 15,000 new connections with {pooled['cases']['churn']} clients. Each proxy passed {pooled['repeat']} trials per workload.",
-            "[Standard results](bench/records/certmagic-native/report.md) · [Pooled results](bench/records/certmagic-pooled/report.md) · [Latency, CPU and memory comparison](bench/records/certmagic-pooled/comparison.md)",
-            "</details>",
-        ]
-    )
-
-
-def deployment_section():
-    """Keep the compact table in sync with the per-second deployment samples."""
-    runs = replay.load_runs(sorted((ROOT / DEPLOY).glob("run-*")))
-    lines = ["| Image | Deploy | Ramp | Slow app |", "|---|---:|---:|---:|"]
-    for name, label in replay.COLUMNS.items():
-        data = replay.metrics(runs[name])
-        lines.append(
-            row(label, [data.get((case, "misses"), "N/A") for case in ("switch", "ramp", "pressure")])
-        )
-    return "\n\n".join(
-        [
-            "### Two apps on one host",
-            "Standard Go served **2,711,000 requests with no misses or retries** across three tests. "
-            "We deployed one app, rejected a release that failed to start and rolled back while a second app kept serving.",
-            "<details>\n<summary>Missed requests during deployment, rising traffic and a slow upstream</summary>",
-            "The ramp reached 20,000 requests per second. The slow app held about 1,600 requests open. "
-            "Misses include requests the client could not send.",
-            "\n".join(lines),
-            "N/A marks static routes. Traefik reached its 256 MiB memory limit in the slow test. "
-            "NGINX used the v0.1.0 release.",
-            "In [follow-up tests](bench/observations/forj-deploy-856b4f73/report.md), the CLI selected standard Go "
-            "on a fresh host and verified all 1,055,000 requests during deployment. The updated pooled build "
-            "verified all 681,000 requests with the slow app. The table shows the original runs.",
-            f"[Latency and memory](bench/{DEPLOY}/report.md) · [Run the test](bench/deploy/README.md)",
-            "</details>",
-        ]
-    )
+    return replace_section(GUIDE.read_text(), "transports", table("Clients", transports))
 
 
 def artifacts():
-    plan, groups, redirects = confirmations()
-    section, tables = snapshot(plan, groups, redirects)
-    section = "\n\n".join([deployment_section(), section, supplied_tls()])
+    plan, groups = confirmations()
+    section, tables = snapshot(plan, groups)
     soak, passed = soak_report.artifacts(ROOT / "soaks/validated-22h")
     if not passed:
         raise ValueError("Use a passing soak for the memory charts")
     return {
         RESULTS: replace_section(RESULTS.read_text(), "benchmarks", section),
         GUIDE: guide_tables(),
-        **figures(plan, groups, redirects),
+        **figures(plan, groups),
         **tables,
         **{IMAGES / name: data for name, data in soak.items() if name.endswith(".svg")},
     }

@@ -1,6 +1,6 @@
 //go:build !linux
 
-package pooled
+package http1
 
 import (
 	"net"

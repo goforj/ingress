@@ -1,4 +1,4 @@
-package pooled
+package http1
 
 import (
 	"bufio"
@@ -399,10 +399,10 @@ func BenchmarkBufferedForward(b *testing.B) {
 	}
 }
 
-// TestUpstreamCapacity protects slow routes from queuing behind a smaller origin pool.
+// TestUpstreamCapacity leaves listener capacity for peers when one route saturates.
 func TestUpstreamCapacity(t *testing.T) {
 	server, client := Server(nil), NewClient("origin:80")
-	if server.Concurrency != 2048 || client.MaxConns != server.Concurrency {
+	if server.Concurrency != 8192 || client.MaxConns != 2048 {
 		t.Fatalf("HTTP/1.1 listener limit %d, upstream limit %d", server.Concurrency, client.MaxConns)
 	}
 	if client.ConnsCount() != 0 || client.MaxIdemponentCallAttempts != 1 {
@@ -457,5 +457,27 @@ func TestUpstreamSaturation(t *testing.T) {
 	}
 	if _, err := client.AcquireConn(0, false); !errors.Is(err, fasthttp.ErrNoFreeConns) {
 		t.Fatalf("saturated pool: %v", err)
+	}
+}
+
+// TestOriginIdleDeadline exercises a stalled read and a fresh budget for the next chunk.
+func TestOriginIdleDeadline(t *testing.T) {
+	client, server := net.Pipe()
+	defer server.Close()
+	c := &originConn{Conn: client, idle: 10 * time.Millisecond}
+	defer c.Close()
+	var buf [1]byte
+	var timeout net.Error
+	if _, err := c.Read(buf[:]); !errors.As(err, &timeout) || !timeout.Timeout() {
+		t.Fatalf("stalled origin: %v", err)
+	}
+	c.idle = time.Second
+	go server.Write([]byte("x"))
+	if n, err := c.Read(buf[:]); n != 1 || buf[0] != 'x' || err != nil {
+		t.Fatalf("read after idle deadline: %d, %v", n, err)
+	}
+	c.Close()
+	if _, err := c.Read(buf[:]); !errors.Is(err, io.ErrClosedPipe) {
+		t.Fatalf("closed connection: %v", err)
 	}
 }

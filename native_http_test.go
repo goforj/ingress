@@ -1,5 +1,3 @@
-//go:build pooled
-
 package main
 
 import (
@@ -19,14 +17,14 @@ import (
 	"testing"
 	"time"
 
-	"github.com/goforj/ingress/pooled"
+	"github.com/goforj/ingress/internal/http1"
 	"github.com/valyala/fasthttp"
 	"golang.org/x/net/websocket"
 )
 
-// TestPooledReadBudget preserves extended reads for bodies and special protocol handoffs.
-func TestPooledReadBudget(t *testing.T) {
-	server, err := new(edge).startPooled(&http.Server{TLSConfig: &tls.Config{}, ReadHeaderTimeout: time.Second})
+// TestIngressReadBudget preserves extended reads for bodies and special protocol handoffs.
+func TestIngressReadBudget(t *testing.T) {
+	server, err := new(edge).tlsServer(&http.Server{TLSConfig: &tls.Config{}, ReadHeaderTimeout: time.Second})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -51,9 +49,9 @@ func TestPooledReadBudget(t *testing.T) {
 	}
 }
 
-// TestPooledReadBudgetTLS keeps slow bodies and backend responses independent of the header deadline.
-func TestPooledReadBudgetTLS(t *testing.T) {
-	e, addr, cfg, _ := pooledTestEdgeTimeout(t, 100*time.Millisecond)
+// TestIngressReadBudgetTLS keeps slow bodies and backend responses independent of the header deadline.
+func TestIngressReadBudgetTLS(t *testing.T) {
+	e, addr, cfg, _ := testTLSEdgeTimeout(t, 100*time.Millisecond)
 	origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/slow" {
 			time.Sleep(300 * time.Millisecond)
@@ -113,14 +111,14 @@ func TestPooledReadBudgetTLS(t *testing.T) {
 	}
 }
 
-// pooledTestEdge runs the real TLS multiplexer with a local certificate and ephemeral ports.
-func pooledTestEdge(t *testing.T) (*edge, string, *tls.Config, func()) {
+// testTLSEdge runs the real TLS multiplexer with a local certificate and ephemeral ports.
+func testTLSEdge(t *testing.T) (*edge, string, *tls.Config, func()) {
 	t.Helper()
-	return pooledTestEdgeTimeout(t, time.Second)
+	return testTLSEdgeTimeout(t, time.Second)
 }
 
-// pooledTestEdgeTimeout makes header and body deadlines distinguishable in focused TLS checks.
-func pooledTestEdgeTimeout(t *testing.T, timeout time.Duration) (*edge, string, *tls.Config, func()) {
+// testTLSEdgeTimeout makes header and body deadlines distinguishable in focused TLS checks.
+func testTLSEdgeTimeout(t *testing.T, timeout time.Duration) (*edge, string, *tls.Config, func()) {
 	t.Helper()
 	authority := httptest.NewTLSServer(http.NotFoundHandler())
 	defer authority.Close()
@@ -128,7 +126,7 @@ func pooledTestEdgeTimeout(t *testing.T, timeout time.Duration) (*edge, string, 
 	cfg := authority.TLS.Clone()
 	cfg.NextProtos = []string{"h2", "http/1.1", "acme-tls/1"}
 	base := &http.Server{Handler: e, TLSConfig: cfg, ReadHeaderTimeout: timeout, IdleTimeout: time.Minute}
-	srv, err := e.startPooled(base)
+	srv, err := e.tlsServer(base)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -172,9 +170,9 @@ func publishFixture(t *testing.T, e *edge, alias, addr string) {
 	}
 }
 
-// TestPooledTLS exercises ALPN, SNI enforcement and a live route change on persistent connections.
-func TestPooledTLS(t *testing.T) {
-	e, addr, cfg, _ := pooledTestEdge(t)
+// TestIngressTLS exercises ALPN, SNI enforcement and a live route change on persistent connections.
+func TestIngressTLS(t *testing.T) {
+	e, addr, cfg, _ := testTLSEdge(t)
 	old := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Host != "example.com" || r.Header.Get("X-Forwarded-Proto") != "https" {
 			t.Errorf("forwarded %s %v", r.Host, r.Header)
@@ -221,9 +219,9 @@ func TestPooledTLS(t *testing.T) {
 	}
 }
 
-// TestPooledStreamDrain keeps the retired route referenced through the last event.
-func TestPooledStreamDrain(t *testing.T) {
-	e, addr, cfg, stop := pooledTestEdge(t)
+// TestIngressStreamDrain keeps the retired route referenced through the last event.
+func TestIngressStreamDrain(t *testing.T) {
+	e, addr, cfg, stop := testTLSEdge(t)
 	finish := make(chan struct{})
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/event-stream")
@@ -275,9 +273,9 @@ func TestPooledStreamDrain(t *testing.T) {
 	}
 }
 
-// TestPooledUpgrade keeps a real WebSocket session on its original route until close.
-func TestPooledUpgrade(t *testing.T) {
-	e, addr, cfg, _ := pooledTestEdge(t)
+// TestIngressUpgrade keeps a real WebSocket session on its original route until close.
+func TestIngressUpgrade(t *testing.T) {
+	e, addr, cfg, _ := testTLSEdge(t)
 	upstream := httptest.NewServer(websocket.Handler(func(ws *websocket.Conn) {
 		defer ws.Close()
 		ws.SetDeadline(time.Now().Add(5 * time.Second))
@@ -326,18 +324,18 @@ func TestPooledUpgrade(t *testing.T) {
 	}
 }
 
-// TestPooledPlaintext rejects requests that cannot be matched to a negotiated TLS name.
-func TestPooledPlaintext(t *testing.T) {
+// TestIngressPlaintext rejects requests that cannot be matched to a negotiated TLS name.
+func TestIngressPlaintext(t *testing.T) {
 	var ctx fasthttp.RequestCtx
 	ctx.Init(new(fasthttp.Request), nil, nil)
-	new(edge).pooledHandler()(&ctx)
+	new(edge).http1Handler()(&ctx)
 	if got := ctx.Response.StatusCode(); got != http.StatusMisdirectedRequest {
 		t.Fatalf("plaintext status = %d", got)
 	}
 }
 
-// TestPooledRedirects compares the pooled listener to the certificate manager on the same routes.
-func TestPooledRedirects(t *testing.T) {
+// TestIngressRedirects compares the HTTP/1.1 listener to the certificate manager on the same routes.
+func TestIngressRedirects(t *testing.T) {
 	e := new(edge)
 	if err := e.publish([]route{{Project: "app", Domain: "example.com", Upstream: "web:3000"}}); err != nil {
 		t.Fatal(err)
@@ -388,9 +386,9 @@ func TestPooledRedirects(t *testing.T) {
 	check("example.com", "GET", "/page")
 }
 
-// TestPooledTLSBufferReuse alternates response sizes so a reused buffer cannot leak a previous client's data.
-func TestPooledTLSBufferReuse(t *testing.T) {
-	e, addr, cfg, _ := pooledTestEdge(t)
+// TestIngressTLSBufferReuse alternates response sizes so a reused buffer cannot leak a previous client's data.
+func TestIngressTLSBufferReuse(t *testing.T) {
+	e, addr, cfg, _ := testTLSEdge(t)
 	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, err := io.ReadAll(r.Body)
 		if err != nil {
@@ -442,8 +440,8 @@ func TestPooledTLSBufferReuse(t *testing.T) {
 	clients.Wait()
 }
 
-// BenchmarkPooledRedirect separates handler allocations from network and client overhead.
-func BenchmarkPooledRedirect(b *testing.B) {
+// BenchmarkIngressRedirect separates handler allocations from network and client overhead.
+func BenchmarkIngressRedirect(b *testing.B) {
 	e := new(edge)
 	if err := e.publish([]route{{Project: "app", Domain: "example.com", Upstream: "app:3000"}}); err != nil {
 		b.Fatal(err)
@@ -551,8 +549,8 @@ func checkRedirectSequence(t *testing.T, client net.Conn, pipeline bool) {
 	}
 }
 
-// TestPooledHTTPChallenge preserves HTTP-01 cache responses and ownership across a live route reload.
-func TestPooledHTTPChallenge(t *testing.T) {
+// TestIngressHTTPChallenge preserves HTTP-01 cache responses and ownership across a live route reload.
+func TestIngressHTTPChallenge(t *testing.T) {
 	e, _ := certificateEdge(t)
 	e.certs.storage = challengeStorage{e.certs.storage}
 	routes := []route{{Project: "app", Domain: "example.com", Upstream: "app:3000"}}
@@ -565,7 +563,7 @@ func TestPooledHTTPChallenge(t *testing.T) {
 		t.Fatal(err)
 	}
 	done := make(chan error, 1)
-	go func() { done <- pooled.ServeRedirects(f, l, e.tryRedirect) }()
+	go func() { done <- http1.ServeRedirects(f, l, e.tryRedirect) }()
 	t.Cleanup(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 		defer cancel()

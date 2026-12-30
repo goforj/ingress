@@ -154,8 +154,11 @@ def tables(plan, rows):
 
 
 def matrix(plan, rows):
-    variant = "pooled" if plan["pooled"] else "standard"
-    if not plan["native"]:
+    if plan.get("runtime") == "go":
+        variant = "default image"
+    elif plan["native"]:
+        variant = "pooled" if plan["pooled"] else "standard"
+    else:
         variant = "standalone lab"
     notes = [f"GoForj build: **{variant}**."]
     if "http" in plan["cases"]:

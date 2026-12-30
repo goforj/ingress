@@ -95,7 +95,6 @@ func listenerBackends(t *testing.T) (*net.TCPListener, *net.UDPConn) {
 
 // TestListenerServeOptions rejects partial opt-ins before they can enter the shared state path.
 func TestListenerServeOptions(t *testing.T) {
-	t.Setenv("INGRESS_ENGINE", "go")
 	t.Setenv("INGRESS_ACME_DIRECTORY", "invalid")
 	for _, args := range [][]string{
 		{"--project", "shop"}, {"--listeners", ""}, {"--listeners", "{}"},
@@ -115,15 +114,10 @@ func TestListenerServeOptions(t *testing.T) {
 			t.Fatalf("%v: %v", args, err)
 		}
 	}
-	t.Setenv("INGRESS_ENGINE", "nginx")
-	if err := run([]string{"serve", "--project", "shop", "--listeners", "{}"}); err == nil {
-		t.Fatal("NGINX accepted isolated transports")
-	}
 }
 
 // TestListenerTargets probes TCP readiness and UDP DNS without using the ACME configuration.
 func TestListenerTargets(t *testing.T) {
-	t.Setenv("INGRESS_ENGINE", "go")
 	t.Setenv("INGRESS_ACME_DIRECTORY", "invalid")
 	listenerResolver(t)
 	tcp, udp := listenerBackends(t)
@@ -152,7 +146,6 @@ func TestListenerTargets(t *testing.T) {
 
 // TestManagedListenerEmptySet preserves manual and unrelated routes when a deployment removes its last listener.
 func TestManagedListenerEmptySet(t *testing.T) {
-	t.Setenv("INGRESS_ENGINE", "go")
 	routes := []route{
 		{Project: "shop", Domain: "shop.test", Upstream: "origin:7000"},
 		{Project: "shop", Listen: "tcp:9001", Upstream: "origin:7000"},
@@ -283,7 +276,6 @@ func TestListenerLifecycle(t *testing.T) {
 
 // TestListenerEmptySet keeps health available without state, certificates or public listeners.
 func TestListenerEmptySet(t *testing.T) {
-	t.Setenv("INGRESS_ENGINE", "go")
 	t.Setenv("INGRESS_ACME_DIRECTORY", "invalid")
 	want, err := listenerTargets("shop", "{}")
 	if err != nil {

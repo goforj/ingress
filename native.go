@@ -19,9 +19,6 @@ import (
 	"time"
 )
 
-// native selects the Go image without changing the management command protocol.
-func native() bool { return os.Getenv("INGRESS_ENGINE") == "go" }
-
 type backend struct {
 	*httputil.ReverseProxy
 	pool     routePool
@@ -92,6 +89,8 @@ func (e *edge) publish(routes []route) error {
 		proxy.ReverseProxy = &httputil.ReverseProxy{Transport: transport, BufferPool: pool, Rewrite: func(p *httputil.ProxyRequest) {
 			p.SetURL(target)
 			p.Out.Host = r.Domain
+			// ReverseProxy clones the request before the server fills trailer values at EOF.
+			p.Out.Trailer = p.In.Trailer
 			ip, _, _ := net.SplitHostPort(p.In.RemoteAddr)
 			h := p.Out.Header
 			// Keep each header independently appendable with one allocation per request.
@@ -153,6 +152,10 @@ func (e *edge) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	host := hostName(r.Host)
 	if r.TLS != nil && hostName(r.TLS.ServerName) != host {
 		w.WriteHeader(http.StatusMisdirectedRequest)
+		return
+	}
+	if r.Method == http.MethodConnect {
+		http.Error(w, "unsupported method", http.StatusMethodNotAllowed)
 		return
 	}
 	proxy := e.acquire(host)
@@ -283,11 +286,9 @@ func (e *edge) runServers(ctx context.Context, servers []*http.Server) error {
 	for _, s := range servers {
 		s.ReadHeaderTimeout = 10 * time.Second
 		s.IdleTimeout = time.Minute
-		network := "tcp"
 		svc := service{start: s.Serve, stop: s.Shutdown}
 		var err error
 		if s.Addr == ":80" {
-			network = redirectNetwork
 			svc.start, svc.stop = e.redirectService(s)
 		} else if s.TLSConfig != nil {
 			svc.start, svc.stop, err = e.tlsService(s)
@@ -296,7 +297,7 @@ func (e *edge) runServers(ctx context.Context, servers []*http.Server) error {
 				return err
 			}
 		}
-		svc.listener, err = net.Listen(network, s.Addr)
+		svc.listener, err = net.Listen("tcp", s.Addr)
 		if err != nil {
 			e.drain(ctx)
 			return err
@@ -347,8 +348,8 @@ running:
 	return failure
 }
 
-// reloadNative uses only the loopback management listener and verifies the applied version.
-func reloadNative(version string) error {
+// reload uses only the loopback management listener and verifies the applied version.
+func reload(version string) error {
 	client := http.Client{Timeout: 5 * time.Second, Transport: &http.Transport{DisableKeepAlives: true}}
 	resp, err := client.Post("http://127.0.0.1:18081/reload", "", nil)
 	if err != nil {
@@ -367,7 +368,7 @@ func reloadNative(version string) error {
 
 // waitNative leaves the old upstream running if requests outlive the handoff budget.
 func waitNative(host string) error {
-	if !native() || !domain(host) {
+	if !domain(host) {
 		return errors.New("drain requires native ingress and --domain")
 	}
 	c := http.Client{Timeout: time.Second, Transport: &http.Transport{DisableKeepAlives: true}}
