@@ -20,7 +20,7 @@ Use a clean checkout, Git and an authenticated GitHub CLI. Set `version` to the 
 
 ```sh
 version=v0.3.0
-pr=4
+pr=5
 git fetch origin main --tags
 revision=$(gh pr view "$pr" --repo goforj/ingress --json mergeCommit --jq '.mergeCommit.oid')
 git merge-base --is-ancestor "$revision" origin/main
@@ -39,13 +39,13 @@ Open the [tag run](https://github.com/goforj/ingress/actions/workflows/image.yml
 
 ## Verify the release
 
-Download into a new directory. The checker uses Python 3.10 or later and Git. It reads the Docker metadata without loading images or changing local tags.
+Download into a new directory. From a current checkout, run the verifier with Go 1.27 or later and Git. It checks the archive set, checksums, image tags, platforms and labels without loading Docker images or changing local tags.
 
 ```sh
 git fetch origin tag "$version"
 dist=$(mktemp -d)
 gh release download "$version" --repo goforj/ingress --dir "$dist"
-./scripts/verify_release.py "$version" "$dist"
+./scripts/verify-release "$version" "$dist"
 ```
 
 Expect two lines with the same commit prefix. Check the [public release](https://github.com/goforj/ingress/releases) for both architecture archives and SHA256SUMS. Try the [tagged build](../README.md#start-ingress-once-per-host) and [archive download](docker.md#prebuilt-images) without registry credentials. With GHCR read access, inspect the manifest and confirm both platforms are present.

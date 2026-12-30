@@ -1,0 +1,21 @@
+{
+  "start": 1798590361,
+  "minutes": 15,
+  "images": {
+    "go": "sha256:f508395bb4d8c5cd3e20523fedea81434df3bc1da3714b924cf468edfd6782c9",
+    "nginx": "nginx:1.30.9-alpine@sha256:83cc137be6094da4a311e2882a048eb15d463ff06250f4c05dd611d27468bdce",
+    "caddy": "caddy:2.11.9-alpine@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0",
+    "traefik": "traefik:v3.8.3@sha256:1b619d8d1a5b81c0669c88bb131d09e8fbf578f5105e6d4bc516121ef7db0a09"
+  },
+  "image_ids": {
+    "go": "sha256:f508395bb4d8c5cd3e20523fedea81434df3bc1da3714b924cf468edfd6782c9",
+    "traefik": "sha256:2a571719e34b95bef2c4a449f503f73547829fbacdc9eb96f4035f18eb3f0634",
+    "caddy": "sha256:5813f7eb9b94fac4970f9f576695fe1ed1d53d41586fd3eaa350caf7c4627d9c",
+    "nginx": "sha256:4e1344beeb5325f610d40944e24a9cdfda2854969343779710cd8bfab9b5b09b"
+  },
+  "arch": "x86_64",
+  "kernel": "6.12.113+deb13-amd64",
+  "driver_sha256": "9b14fceb9888a62c5274b3cd77d5f85ef30018f5a736d09cfc8ecbbeed497991",
+  "runner_sha256": "deedbcc01fc560c3b1d810da23a04ffd4d755d085b7af2305750d67b47411b1a",
+  "docker": "26.1.5+dfsg1"
+}

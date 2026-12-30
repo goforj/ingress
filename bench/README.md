@@ -20,7 +20,7 @@ python3 -B -m unittest discover -s bench
 
 The tests rebuild reports, CSV files, and comparisons in temporary directories. A passing run ends with `OK` and leaves the checkout untouched.
 
-For the full CI checks before Docker, install Go 1.26 or later and a C compiler for the race detector. Run the following command to include both Go modules, TLS integration tests and the release archive checks.
+For the full CI checks before Docker, install Go 1.27 or later and a C compiler for the race detector. This includes all three modules, TLS tests and the [release archive checks](../docs/releasing.md#verify-the-release). The proxy and load generator still build with Go 1.26.
 
 ```sh
 ./bench/verify
@@ -162,7 +162,7 @@ Each client sends its own ID and sequence number and checks the complete reply. 
 
 ## Run a soak test
 
-Use the soak test to check connections, route changes and certificate renewal under steady traffic. For maximum throughput, use [the short comparisons](#compare-a-change).
+Use the [15-minute run](soaks/unified-15m/report.md) as an example of how to check connections, route changes and certificate renewal under steady traffic. For maximum throughput, use [the short comparisons](#compare-a-change).
 
 On a Linux Docker host with cgroup v2, Go 1.26 or later, Python 3.10 or later and OpenSSL, run this from the repository root. The command builds Ingress and the load generator, then exercises all four proxies for four hours.
 

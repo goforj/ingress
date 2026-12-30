@@ -96,6 +96,13 @@ N/A means stock Caddy lacks a TCP or UDP listener. FAIL means at least one trial
 
 ### Sustained traffic
 
+In [15 minutes with all four proxies](bench/soaks/unified-15m/report.md), GoForj served **60,842 verified exchanges with zero traffic errors**. The driver completed 99.905% of its schedule. It skipped late starts. GoForj switched backends three times and renewed a short-lived certificate through a private issuer. Each proxy had one CPU and 256 MiB. The deployment test ran concurrently on the same host for part of this check.
+
+<picture>
+  <source media="(max-width: 600px)" srcset="bench/soaks/unified-15m/memory-compact.svg">
+  <img src="bench/soaks/unified-15m/memory.svg" alt="Anonymous memory during 15 minutes of traffic for GoForj, Traefik, Caddy and NGINX. GoForj peaked at 9.96 MiB.">
+</picture>
+
 <details>
 <summary>Historical 22-hour run before v0.3.0</summary>
 
