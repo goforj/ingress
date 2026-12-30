@@ -1,5 +1,3 @@
-//go:build pooled
-
 package main
 
 import (
@@ -13,33 +11,30 @@ import (
 	"runtime"
 	"slices"
 	"strings"
-	"time"
 
-	"github.com/goforj/ingress/pooled"
+	"github.com/goforj/ingress/internal/http1"
 	"github.com/valyala/fasthttp"
 	"github.com/valyala/fasthttp/fasthttpadaptor"
 	"golang.org/x/net/http2"
 )
-
-const redirectNetwork = "tcp4"
 
 type routePool struct {
 	client  *fasthttp.HostClient
 	release func()
 }
 
-// newRoutePool leaves long-lived responses free of the benchmark's four-second timeout.
+// newRoutePool binds the origin connections and outstanding streams to one deployment.
 func newRoutePool(addr string, release func()) routePool {
-	c := pooled.NewClient(addr)
-	c.WriteTimeout = 5 * time.Minute
+	c := http1.NewClient(addr)
+	c.WriteTimeout = uploadIdleTimeout
 	return routePool{client: c, release: release}
 }
 
 // closeIdle discards sockets for a retired deployment.
 func (p routePool) closeIdle() { p.client.CloseIdleConnections() }
 
-// pooledHandler resolves every request again when a persistent connection spans a reload.
-func (e *edge) pooledHandler() fasthttp.RequestHandler {
+// http1Handler resolves every request again when a persistent connection spans a reload.
+func (e *edge) http1Handler() fasthttp.RequestHandler {
 	fallback := fasthttpadaptor.NewFastHTTPHandler(e)
 	return func(ctx *fasthttp.RequestCtx) {
 		tc, ok := ctx.Conn().(*tls.Conn)
@@ -54,6 +49,12 @@ func (e *edge) pooledHandler() fasthttp.RequestHandler {
 			ctx.SetStatusCode(http.StatusMisdirectedRequest)
 			return
 		}
+		// Fixed-length bodies up to 8 KiB are already in the request buffer.
+		length := ctx.Request.Header.ContentLength()
+		if ctx.Request.IsBodyStream() && (length < 0 || length > bufferedUpload) {
+			e.proxyUpload(ctx)
+			return
+		}
 		if len(ctx.Request.Header.Peek("Upgrade")) > 0 {
 			fallback(ctx)
 			return
@@ -63,25 +64,30 @@ func (e *edge) pooledHandler() fasthttp.RequestHandler {
 			ctx.Error("404 page not found", http.StatusNotFound)
 			return
 		}
-		if !pooled.Forward(ctx, p.pool.client, host, p.pool.release) {
+		if !http1.Forward(ctx, p.pool.client, host, p.pool.release) {
 			p.pool.release()
 		}
 	}
 }
 
-// startPooled shares certificate selection and HTTP/2 handling with the standard server.
-func (e *edge) startPooled(s *http.Server) (*fasthttp.Server, error) {
+// tlsServer shares certificate selection and HTTP/2 handling with the standard server.
+func (e *edge) tlsServer(s *http.Server) (*fasthttp.Server, error) {
 	h2 := new(http2.Server)
 	if err := http2.ConfigureServer(s, h2); err != nil {
 		return nil, err
 	}
-	f := pooled.Server(e.pooledHandler())
+	f := http1.Server(e.http1Handler())
 	// Return writers and body buffers to their pools between TLS requests.
 	f.ReduceMemoryUsage = true
 	f.TLSConfig = s.TLSConfig.Clone()
 	f.ReadTimeout = s.ReadHeaderTimeout
-	f.HeaderReceived = func(*fasthttp.RequestHeader) fasthttp.RequestConfig {
-		return fasthttp.RequestConfig{ReadTimeout: 5 * time.Minute}
+	f.HeaderReceived = func(h *fasthttp.RequestHeader) fasthttp.RequestConfig {
+		cfg := fasthttp.RequestConfig{ReadTimeout: uploadIdleTimeout}
+		if h.ContentLength() > bufferedUpload {
+			// Let the app reject a large upload as soon as the first body byte arrives.
+			cfg.MaxRequestBodySize = 1
+		}
+		return cfg
 	}
 	protocols := slices.Clone(f.TLSConfig.NextProtos)
 	f.NextProto("h2", func(c net.Conn) error {
@@ -94,7 +100,7 @@ func (e *edge) startPooled(s *http.Server) (*fasthttp.Server, error) {
 
 // tlsService drains multiplexed connections and the HTTP/1.1 listener on the same deadline.
 func (e *edge) tlsService(s *http.Server) (func(net.Listener) error, func(context.Context) error, error) {
-	f, err := e.startPooled(s)
+	f, err := e.tlsServer(s)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -107,18 +113,18 @@ func (e *edge) tlsService(s *http.Server) (func(net.Listener) error, func(contex
 	return start, stop, nil
 }
 
-// redirectService keeps the management listener separate from the pooled public listener.
+// redirectService keeps the management listener separate from the public listener.
 func (e *edge) redirectService(s *http.Server) (func(net.Listener) error, func(context.Context) error) {
 	f := e.redirectServer(s)
 	start := func(l net.Listener) error {
-		return pooled.ServeRedirects(f, l, e.tryRedirect)
+		return http1.ServeRedirects(f, l, e.tryRedirect)
 	}
 	return start, f.ShutdownWithContext
 }
 
 // redirectServer shares the public listener between redirects and certificate challenges.
 func (e *edge) redirectServer(s *http.Server) *fasthttp.Server {
-	f := pooled.Server(e.redirectHandler(s.Handler))
+	f := http1.Server(e.redirectHandler(s.Handler))
 	f.ReadTimeout = s.ReadHeaderTimeout
 	// Return the writer to the pool before yielding to other connections.
 	f.ReduceMemoryUsage = true

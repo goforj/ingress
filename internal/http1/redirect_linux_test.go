@@ -1,4 +1,4 @@
-package pooled
+package http1
 
 import (
 	"bufio"

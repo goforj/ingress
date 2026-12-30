@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run the deployable Go images and pinned controls at bounded rates on Linux."""
+"""Run the deployable Go image and pinned controls at bounded rates on Linux."""
 
 import argparse
 import contextlib
@@ -16,8 +16,11 @@ import uuid
 from pathlib import Path
 
 import soak_report
-from proxies import CADDY, TRAEFIK, control
-from soak_report import ENGINES, GO, INTERVAL
+from proxies import CADDY, NGINX, TRAEFIK, control
+from soak_report import INTERVAL
+
+GO = ("go",)
+ENGINES = (*GO, "traefik", "caddy", "nginx")
 
 HERE = Path(__file__).resolve().parent
 ISSUER = """issuer.lab.test {
@@ -263,21 +266,15 @@ def resources(proc, group):
 
 
 def execute(args, output):
-    nginx = next(
-        line.split()[1]
-        for line in (HERE.parent / "Dockerfile").read_text().splitlines()
-        if line.startswith("FROM nginx:")
-    )
     images = {
-        "native": args.native,
-        "pooled": args.pooled,
-        "nginx": nginx,
+        "go": args.image,
+        "nginx": NGINX,
         "caddy": CADDY,
         "traefik": TRAEFIK,
     }
     paths, targets, clients = {}, {}, {}
     with (
-        tempfile.TemporaryDirectory(prefix="ingress-soak-") as tmp,
+        tempfile.TemporaryDirectory(prefix="ingress-soak-", dir="/tmp") as tmp,
         contextlib.ExitStack() as stack,
     ):
         for engine in ENGINES:
@@ -312,7 +309,7 @@ def execute(args, output):
                 f"{cert}:/lab/cert.pem:ro",
                 "--entrypoint",
                 "/app",
-                nginx,
+                NGINX,
                 "soak",
                 engine,
                 str(start_time),
@@ -385,15 +382,12 @@ def build(args, scratch):
             env=dict(os.environ, GOWORK="off", CGO_ENABLED="0", GOOS="linux"),
             check=True,
         )
-    for engine in GO:
-        if getattr(args, engine):
-            continue
-        image = subprocess.check_output(
-            ["docker", "build", "--quiet", "--target", engine, "."],
+    if not args.image:
+        args.image = subprocess.check_output(
+            ["docker", "build", "--quiet", "."],
             cwd=HERE.parent,
             text=True,
         ).strip()
-        setattr(args, engine, image)
 
 
 def interrupt(*_):
@@ -413,8 +407,7 @@ def main():
         type=Path,
         help="new directory for results (default bench/results/soak-<UTC>)",
     )
-    parser.add_argument("--native", help="use an existing native image")
-    parser.add_argument("--pooled", help="use an existing pooled image")
+    parser.add_argument("--image", help="use an existing GoForj image instead of building")
     parser.add_argument("--driver", type=Path, help="use an existing Linux driver")
     args = parser.parse_args()
     if not 1 <= args.minutes <= 1440:
@@ -433,7 +426,7 @@ def main():
     for sig in (signal.SIGHUP, signal.SIGTERM):
         signal.signal(sig, interrupt)
     try:
-        with tempfile.TemporaryDirectory(prefix="ingress-driver-") as tmp:
+        with tempfile.TemporaryDirectory(prefix="ingress-driver-", dir="/tmp") as tmp:
             build(args, Path(tmp))
             args.output.mkdir(mode=0o700, parents=True)
             execute(args, args.output)

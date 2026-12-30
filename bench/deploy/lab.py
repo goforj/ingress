@@ -19,7 +19,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent))
 from deploy import bootstrap, receipts
-from proxies import CADDY, TRAEFIK
+from proxies import CADDY, NGINX, TRAEFIK
 
 PLANS = {
     "smoke": "smoke:5:800:200:0,mixed:5:800:200:60",
@@ -37,7 +37,7 @@ PLANS.update(dict.fromkeys(DATABASES, receipts.PLAN))
 APPS = ("shop", "ledger")
 ALIASES = ["--network-alias", "shop.lab.test", "--network-alias", "ledger.lab.test"]
 LIMITS = ["--cpus", "2", "--memory", "256m", "--memory-swap", "256m"]
-CONTROLS = ("traefik", "caddy")
+CONTROLS = ("traefik", "caddy", "nginx")
 CA = "/data/caddy/pki/authorities/local/root.crt"
 CONTROLLER = "internal/hello/controller.go"
 
@@ -180,8 +180,6 @@ def serve(stack, root, net, image, variant):
         return issuer, None, cert
     owner = "nginx-v1" if variant == "release" else "go-v1"
     labels = ["--label", "dev.goforj.proxy=" + owner]
-    if variant == "pooled":
-        labels.extend(["--label", "dev.goforj.ingress.variant=pooled"])
     edge = create(
         stack,
         "--name",
@@ -203,19 +201,18 @@ def deploy_app(host, root, name, *extra, env=None):
 
 
 def first_deployment(stack, root, net, args):
-    """Leave the engine unspecified for the default run and explicitly opt into pooling."""
+    """Let the CLI select and build its default GoForj image on a fresh host."""
     env = bootstrap.environment(root, args.host, proxy_options(net), args.variant)
-    extra = ["--ingress", "pooled"] if args.variant == "pooled" else []
     folder = root / "bootstrap"
     edge = None
     try:
-        result = json.loads(deploy_app(args.host, root, "shop", *extra, env=env))
+        result = json.loads(deploy_app(args.host, root, "shop", env=env))
     finally:
         if (folder / "edge.id").is_file():
             edge = (folder / "edge.id").read_text()
             stack.callback(docker, "rm", "-fv", edge)
     check(edge, "CLI did not create the managed proxy")
-    check(result.get("proxy") == args.variant, f"expected {args.variant} Go Ingress")
+    check(result.get("proxy") == "GoForj Ingress", "expected GoForj Ingress")
     launch = (folder / "launch.json").read_text()
     image = docker("inspect", "-f", "{{.Image}}", edge)
     check(image == json.loads(launch)[-1], "running image differs from CLI selection")
@@ -487,6 +484,29 @@ def static_proxy(stack, root, projects, engine):
 }}
 """
         command = ["--entrypoint", "caddy", CADDY, "run", "--config", "/fixture/Caddyfile"]
+    elif engine == "nginx":
+        config = directory / "nginx.conf"
+        text = "worker_processes auto;\nevents { worker_connections 8192; }\nhttp {\n"
+        for name, project in projects.items():
+            text += f"""upstream {name} {{ server {project}-web:3000; keepalive 1024; }}
+server {{
+ listen 443 ssl;
+ http2 on;
+ server_name {name}.lab.test;
+ ssl_certificate /fixture/cert.pem;
+ ssl_certificate_key /fixture/key.pem;
+ location / {{
+  proxy_pass http://{name};
+  proxy_http_version 1.1;
+  proxy_set_header Connection "";
+  proxy_set_header Host $host;
+  proxy_buffering off;
+ }}
+}}
+"""
+        text += "}\n"
+        image = NGINX
+        command = ["--entrypoint", "nginx", image, "-c", "/fixture/nginx.conf", "-g", "daemon off;"]
     else:
         config = directory / "routes.yml"
         text = "tls:\n  certificates:\n    - certFile: /fixture/cert.pem\n      keyFile: /fixture/key.pem\nhttp:\n  routers:\n"
@@ -783,31 +803,12 @@ def execute(args, root, stack):
     if args.bootstrap:
         edge, report["image"] = first_deployment(stack, root, net, args)
     else:
-        extra = ["--ingress", variant] if variant != "release" else []
-        deploy_app(args.host, root, "shop", *extra)
+        deploy_app(args.host, root, "shop")
     (args.output / "environment.json").write_text(json.dumps(report, indent=2) + "\n")
     probe(issuer, "shop", 1)
     deploy_app(args.host, root, "ledger")
     probe(issuer, "ledger", 1)
     check(docker("inspect", "--format", "{{.Id}}", "forj-ingress") == edge, "proxy was replaced")
-    if variant != "release":
-        reply = docker(
-            "exec",
-            issuer,
-            "curl",
-            "--max-time",
-            "5",
-            "-sS",
-            "--http1.1",
-            "--cacert",
-            CA,
-            "-X",
-            "REPORT",
-            "-w",
-            " %{http_code}",
-            "https://shop.lab.test/api/v1/hello",
-        )
-        check((reply == "unsupported method 405") == (variant == "pooled"), "wrong Go variant")
     success = True
     for case in args.cases:
         success &= trial(root, args.output / variant, (net, edge, cert), projects, issuer, case)
@@ -827,23 +828,23 @@ def execute(args, root, stack):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--host", required=True, help="dedicated user@host with Docker and Compose")
-    parser.add_argument("--variant", required=True, choices=("release", "native", "pooled"))
+    parser.add_argument("--variant", default="go", choices=("go", "release"))
     source = parser.add_mutually_exclusive_group(required=True)
     source.add_argument("--image", help="trusted local image on the remote daemon")
     source.add_argument("--bootstrap", action="store_true", help="let forj build the Go proxy")
     parser.add_argument("--output", type=Path, required=True, help="new results directory")
     parser.add_argument("--cases", nargs="+", choices=PLANS, default=["ramp", "switch", "pressure"])
     parser.add_argument(
-        "--controls", action="store_true", help="also run static cases on Traefik and Caddy"
+        "--controls", action="store_true", help="also run static cases on Traefik, Caddy and NGINX"
     )
     args = parser.parse_args()
     if args.bootstrap and args.variant == "release":
-        parser.error("--bootstrap requires --variant native or pooled")
+        parser.error("--bootstrap requires --variant go")
     if args.output.exists() or len(args.cases) != len(set(args.cases)):
         parser.error("choose a new output directory and distinct cases")
     drains = DRAINS.intersection(args.cases)
-    if drains and (len(args.cases) != 1 or args.controls or args.variant != "native"):
-        parser.error(f"run {min(drains)} alone with --variant native and without --controls")
+    if drains and (len(args.cases) != 1 or args.controls or args.variant != "go"):
+        parser.error(f"run {min(drains)} alone with --variant go and without --controls")
     if set(args.cases).intersection(DATABASES) and (len(args.cases) != 1 or args.controls):
         parser.error("run one database case at a time without --controls")
     if args.controls and args.cases == ["switch"]:

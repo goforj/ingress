@@ -476,6 +476,9 @@ class Reports(unittest.TestCase):
     def test_cli_rejects_conflicting_settings(self):
         runner = Path(__file__).with_name("run").resolve()
         for args in (
+            ["--native"],
+            ["--pooled"],
+            ["--report", "run", "--seconds", "5"],
             ["--report", "run", "--host", "lab"],
             ["--report", "run", "--clients", "2"],
             ["--report", "run", "--heap"],

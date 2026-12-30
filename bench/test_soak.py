@@ -39,7 +39,7 @@ class Soak(unittest.TestCase):
             return args[args.index("--name") + 1]
         if args[0] == "exec" and args[3] == "status":
             self.minutes["status"] += 1
-            if self.fault == "certificate" and self.minutes["status"] == 5:
+            if self.fault == "certificate" and self.minutes["status"] == 3:
                 raise subprocess.CalledProcessError(1, "ingress status")
             return '{"expires":"2026-12-25T10:15:00Z"}'
         if args[0] == "logs":
@@ -58,8 +58,7 @@ class Soak(unittest.TestCase):
         self.fault = fault
         args = argparse.Namespace(
             minutes=minutes,
-            native="native-image",
-            pooled="pooled-image",
+            image="go-image",
             driver=self.driver,
         )
         with (
@@ -75,8 +74,8 @@ class Soak(unittest.TestCase):
     def check_cleanup(self):
         nets = {a[-1] for a in self.calls if a[:2] == ("network", "create")}
         containers = {a[a.index("--name") + 1] for a in self.calls if a[0] == "run"}
-        self.assertEqual(len(nets), 5)
-        self.assertEqual(len(containers), 17)
+        self.assertEqual(len(nets), 4)
+        self.assertEqual(len(containers), 13)
         self.assertEqual(
             nets, {a[-1] for a in self.calls if a[:2] == ("network", "rm")}
         )
@@ -91,12 +90,12 @@ class Soak(unittest.TestCase):
             json.loads(line)
             for line in (self.output / "samples.jsonl").read_text().splitlines()
         ]
-        self.assertEqual(len(samples), 35)
+        self.assertEqual(len(samples), 28)
         switches = [a[-1] for a in self.calls if a[0] == "exec" and "--upstream" in a]
         self.assertEqual(
-            switches, ["backend:7000"] * 2 + ["backend:7001"] * 2 + ["backend:7000"] * 2
+            switches, ["backend:7000", "backend:7001", "backend:7000"]
         )
-        self.assertEqual(sum("drain" in a for a in self.calls), 4)
+        self.assertEqual(sum("drain" in a for a in self.calls), 2)
         self.check_cleanup()
 
     def test_late_or_failed_driver_aborts_and_cleans_up(self):
@@ -115,10 +114,10 @@ class Soak(unittest.TestCase):
             with self.subTest(fault=fault):
                 self.exercise(fault, 2)
             records = (self.output / "samples.jsonl").read_text().splitlines()
-            self.assertEqual(len(records), 15)
+            self.assertEqual(len(records), 12)
             self.assertIn(
                 '"certificate_error":true' if fault == "certificate" else '"errors":1',
-                records[5],
+                records[4],
             )
             self.check_cleanup()
             self.calls.clear()
@@ -182,10 +181,8 @@ class Soak(unittest.TestCase):
         for minutes in ("0", "1441"):
             argv = [
                 "soak.py",
-                "--native",
+                "--image",
                 "n",
-                "--pooled",
-                "p",
                 "--driver",
                 str(self.driver),
                 "--output",
@@ -207,7 +204,7 @@ class Soak(unittest.TestCase):
             soak.interrupt()
 
     def test_build_only_missing_inputs(self):
-        args = argparse.Namespace(native=None, pooled="existing", driver=None)
+        args = argparse.Namespace(image=None, driver=None)
         with (
             patch.object(subprocess, "run") as compile_driver,
             patch.object(
@@ -219,8 +216,8 @@ class Soak(unittest.TestCase):
         self.assertEqual(compile_driver.call_args.kwargs["env"]["CGO_ENABLED"], "0")
         self.assertEqual(args.driver, self.output / "driver")
         self.assertEqual(build_image.call_count, 1)
-        self.assertIn("native", build_image.call_args.args[0])
-        self.assertEqual((args.native, args.pooled), ("native-id", "existing"))
+        self.assertEqual(build_image.call_args.args[0], ["docker", "build", "--quiet", "."])
+        self.assertEqual(args.image, "native-id")
 
         args.driver = self.driver
         with (

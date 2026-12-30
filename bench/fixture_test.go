@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/goforj/ingress/pooled"
+	"github.com/goforj/ingress/internal/http1"
 )
 
 // TestFixtureIntegrity prevents an incomplete or corrupted upload from counting as a success.
@@ -43,7 +43,7 @@ func TestDriverThroughProxy(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	srv := pooled.Server(forwarder(backend.Listener.Addr().String()))
+	srv := http1.Server(forwarder(backend.Listener.Addr().String()))
 	done := make(chan error, 1)
 	go func() { done <- srv.Serve(l) }()
 	defer func() { l.Close(); <-done }()

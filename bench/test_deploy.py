@@ -127,6 +127,41 @@ class DeploymentTest(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "no Docker"):
             lab.save_samples("", "a", "b", target)
 
+    def test_current_comparison_inputs(self):
+        meta = dict.fromkeys(("docker", "cli", "go", "source", "driver"), "fixture")
+        meta.update(variant="go", dirty=False)
+        (self.path / "environment.json").write_text(json.dumps(meta))
+        with self.assertRaisesRegex(RuntimeError, "need go"):
+            replay.load_runs([self.path])
+        for name in lab.CONTROLS:
+            (self.path / name).mkdir()
+        self.assertEqual(set(replay.load_runs([self.path])), set(replay.CURRENT_COLUMNS))
+        with patch.object(replay, "metrics", return_value={}):
+            text = "\n".join(replay.tables([self.path]))
+        self.assertIn("| Metric | GoForj | Traefik | Caddy | NGINX |", text)
+
+    def test_nginx_static_control(self):
+        calls = []
+
+        def docker(*args, **kwargs):
+            calls.append(args)
+            return "0" if args[0] == "wait" else "fixture"
+
+        with contextlib.ExitStack() as stack, patch.object(lab, "run"), patch.object(
+            lab, "docker", docker
+        ), patch.object(lab, "network", return_value="private"):
+            lab.static_proxy(stack, self.path, {"shop": "shop-test", "ledger": "ledger-test"}, "nginx")
+        text = (self.path / "nginx/nginx.conf").read_text()
+        self.assertIn("http2 on;", text)
+        self.assertIn("server shop-test-web:3000;", text)
+        self.assertIn("server ledger-test-web:3000;", text)
+        self.assertIn("proxy_buffering off;", text)
+        commands = [args for args in calls if args[0] == "create"]
+        self.assertIn("nginx", commands[0])
+        self.assertIn("/fixture/nginx.conf", commands[0])
+        self.assertNotIn("-p", commands[0])
+        self.assertEqual(sum(args[:2] == ("network", "connect") for args in calls), 2)
+
     def test_comparison_inputs(self):
         def run(variant, **overrides):
             path = self.path / variant
@@ -139,7 +174,7 @@ class DeploymentTest(unittest.TestCase):
         native, pooled, release = map(run, ("native", "pooled", "release"))
         with self.assertRaisesRegex(RuntimeError, "need native"):
             replay.load_runs([native, pooled, release])
-        for engine in lab.CONTROLS:
+        for engine in ("traefik", "caddy"):
             (native / engine).mkdir()
         self.assertEqual(set(replay.load_runs([native, pooled, release])), set(replay.COLUMNS))
         with self.assertRaisesRegex(RuntimeError, "invalid variant"):
@@ -475,6 +510,7 @@ class DeploymentTest(unittest.TestCase):
     def test_default_launch_keeps_ports_private(self):
         record = Path(__file__).parent / "observations" / "forj-deploy-856b4f73" / "default"
         args = json.loads((record / "launch.json").read_text())
+        args[args.index("--stop-timeout"):args.index("--stop-timeout")] = ["-v", "/etc/forj:/etc/forj:ro"]
         env = {
             "LAB_DOCKER": "/bin/docker",
             "LAB_HOST": "ssh://lab",
@@ -509,37 +545,26 @@ class DeploymentTest(unittest.TestCase):
                 bootstrap.launch([*target, "build"], self.path, env)
             forward.assert_called_once_with("/bin/docker", ["/bin/docker", *target, "build"])
 
-    def test_pooled_launch_preserves_only_the_requested_variant(self):
+    def test_default_launch_rejects_legacy_pooled_label(self):
         record = Path(__file__).parent / "observations" / "forj-deploy-856b4f73"
-        args = json.loads((record / "default/launch.json").read_text())
         pooled = json.loads((record / "pooled-cli/launch.json").read_text())
-        env = bootstrap.environment(self.path, "docker@lab", lab.proxy_options("lab"), "pooled")
+        env = bootstrap.environment(self.path, "docker@lab", lab.proxy_options("lab"), "go")
         target = ["--host", env["LAB_HOST"]]
-        label = "dev.goforj.ingress.variant=pooled"
-        with patch.object(bootstrap.subprocess, "check_output", return_value="edge\n") as execute:
+        with patch.object(bootstrap.subprocess, "check_output") as execute:
             with self.assertRaisesRegex(RuntimeError, "unexpected"):
-                bootstrap.launch([*target, *args], self.path, env)
-            with self.assertRaisesRegex(RuntimeError, "unexpected"):
-                bootstrap.launch([*target, *pooled], self.path, dict(env, LAB_VARIANT="native"))
-            execute.assert_not_called()
-            with contextlib.redirect_stdout(io.StringIO()):
                 bootstrap.launch([*target, *pooled], self.path, env)
-            create = execute.call_args_list[0].args[0]
-            self.assertIn(label, create)
-            self.assertNotIn("-p", create)
-            self.assertNotIn("forj-ingress-data:/data", create)
-            self.assertEqual(json.loads((self.path / "launch.json").read_text()), pooled)
+            execute.assert_not_called()
 
     def test_first_deployment_checks_selection_and_cleans_up_on_failure(self):
-        for mode in ("not-created", "error", "wrong-engine", "wrong-image", "native", "pooled"):
-            variant = "pooled" if mode == "pooled" else "native"
+        for mode in ("not-created", "error", "wrong-engine", "wrong-image", "go"):
+            variant = "go"
             args = SimpleNamespace(host="docker@lab", output=self.path, variant=variant)
             root = self.path / mode
             root.mkdir()
 
             def deploy(host, temp, name, *extra, env):
                 self.assertEqual((host, temp, name), (args.host, root, "shop"))
-                self.assertEqual(extra, ("--ingress", "pooled") if mode == "pooled" else ())
+                self.assertEqual(extra, ())
                 self.assertEqual(env["LAB_VARIANT"], variant)
                 folder = root / "bootstrap"
                 if mode != "not-created":
@@ -547,14 +572,14 @@ class DeploymentTest(unittest.TestCase):
                     (folder / "launch.json").write_text('["image"]')
                 if mode == "error":
                     raise RuntimeError("failed deployment")
-                return json.dumps({"proxy": "pooled" if mode == "wrong-engine" else variant})
+                return json.dumps({"proxy": "pooled" if mode == "wrong-engine" else "GoForj Ingress"})
 
             image = "other" if mode == "wrong-image" else "image"
             with self.subTest(mode=mode), patch.object(lab, "deploy_app", deploy), patch.object(
                 lab, "docker", return_value=image
             ) as docker:
                 with contextlib.ExitStack() as stack:
-                    if mode in ("native", "pooled"):
+                    if mode == "go":
                         result = lab.first_deployment(stack, root, "network", args)
                         self.assertEqual(result, ("edge", "image"))
                     else:
@@ -586,9 +611,8 @@ class DeploymentTest(unittest.TestCase):
         ]
         for args in (
             ["--variant", "release"],
-            ["--variant", "pooled"],
-            ["--variant", "native", "--controls"],
-            ["ramp", "--variant", "native"],
+            ["--variant", "go", "--controls"],
+            ["ramp", "--variant", "go"],
         ):
             for case in ("drain", "rollback-drain", "sqlite-drain", "postgres-drain"):
                 error = io.StringIO()

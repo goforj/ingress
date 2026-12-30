@@ -20,15 +20,15 @@ jobs:
           docker image save --platform linux/amd64 forj-ingress:dev > /dev/null
           ./smoke.sh
           ./bench/smoke-ports forj-ingress:dev
-      - name: Check a two-domain NGINX migration and rollback
+      - name: Check out the historical NGINX release for migration
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: a12ef3cdac6aa9661576c8d267aa9ac03923f829 # v0.1.0
+          path: legacy-ingress
+      - name: Check a two-domain v0.1.0 migration and rollback
         run: |
-          docker build --target nginx -t forj-ingress:nginx .
-          ./smoke.sh forj-ingress:nginx forj-ingress:dev
-      - name: Check the opt-in pooled image
-        run: |
-          docker build --target pooled -t forj-ingress:pooled .
-          ./smoke.sh forj-ingress:pooled
-          ./bench/smoke-ports forj-ingress:pooled
+          docker build -t forj-ingress:legacy ./legacy-ingress
+          ./smoke.sh forj-ingress:legacy forj-ingress:dev
   publish:
     if: startsWith(github.ref, 'refs/tags/v') && github.event_name == 'push'
     needs: test
@@ -41,7 +41,7 @@ jobs:
         with:
           fetch-depth: 0
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
-      - name: Publish standard and pooled images for Linux
+      - name: Publish the Ingress image for Linux
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -52,21 +52,16 @@ jobs:
           git merge-base --is-ancestor "$revision" origin/main
           echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
           mkdir dist
-          for target in native pooled; do
-            suffix=""
-            if [[ "$target" == pooled ]]; then suffix=-pooled; fi
-            image="ghcr.io/goforj/ingress:$version$suffix"
-            docker buildx build --platform linux/amd64,linux/arm64 --target "$target" \
-              --label "org.opencontainers.image.revision=$revision" \
-              --label "org.opencontainers.image.version=$version" \
-              --label "dev.goforj.ingress.build=$target" \
-              --tag "$image" --push .
-            docker buildx imagetools inspect "$image"
-            for arch in amd64 arm64; do
-              # Ship the exact images we pushed, including their versioned tags.
-              docker pull --platform "linux/$arch" "$image"
-              docker image save --platform "linux/$arch" "$image" | gzip -n > "dist/ingress$suffix-$arch.tar.gz"
-            done
+          image="ghcr.io/goforj/ingress:$version"
+          docker buildx build --platform linux/amd64,linux/arm64 \
+            --label "org.opencontainers.image.revision=$revision" \
+            --label "org.opencontainers.image.version=$version" \
+            --tag "$image" --push .
+          docker buildx imagetools inspect "$image"
+          for arch in amd64 arm64; do
+            # Ship the exact images we pushed, including their versioned tags.
+            docker pull --platform "linux/$arch" "$image"
+            docker image save --platform "linux/$arch" "$image" | gzip -n > "dist/ingress-$arch.tar.gz"
           done
           (cd dist && sha256sum ingress-*.tar.gz > SHA256SUMS)
           ./scripts/verify_release.py "$version" dist

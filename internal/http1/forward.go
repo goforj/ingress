@@ -1,8 +1,9 @@
-// Package pooled forwards HTTP/1.1 traffic through route-specific connection pools.
-package pooled
+// Package http1 forwards HTTP/1.1 traffic through route-specific connection pools.
+package http1
 
 import (
 	"io"
+	"net"
 	"net/netip"
 	"strings"
 	"sync"
@@ -58,17 +59,47 @@ func stripConnectionHeaders(h hopHeaders) {
 	}
 }
 
-// connectionLimit allows one upstream request per admitted HTTP/1.1 connection.
-// A lower route cap makes slow requests queue even while the listener has capacity.
-const connectionLimit = 2048
+// originLimit bounds one pool without letting a slow app occupy the entire host.
+const originLimit = 2048
+
+// listenerLimit leaves room for other apps and idle keep-alive connections.
+// The server allocates workers on demand, including on small Docker hosts.
+const listenerLimit = 4 * originLimit
+
+// headerBuffer leaves room for application cookies and several Set-Cookie fields.
+const headerBuffer = 16 << 10
+
+// originConn limits time waiting for the next upstream bytes, not the lifetime of an event stream.
+type originConn struct {
+	net.Conn
+	idle time.Duration
+}
+
+// Read refreshes the deadline on progress so a silent backend cannot pin a retired route forever.
+func (c *originConn) Read(p []byte) (int, error) {
+	if err := c.SetReadDeadline(time.Now().Add(c.idle)); err != nil {
+		return 0, err
+	}
+	return c.Conn.Read(p)
+}
+
+// dialOrigin uses Docker DNS for both IPv4 and IPv6 networks.
+func dialOrigin(addr string) (net.Conn, error) {
+	c, err := fasthttp.DialDualStack(addr)
+	if err != nil {
+		return nil, err
+	}
+	return &originConn{Conn: c, idle: 5 * time.Minute}, nil
+}
 
 // NewClient owns a single upstream connection pool for one route.
 func NewClient(addr string) *fasthttp.HostClient {
 	return &fasthttp.HostClient{
-		Addr: addr,
+		Addr: addr, Dial: dialOrigin,
 		// Leave room for forwarding headers alongside a 4 KiB body in one upstream write.
 		WriteBufferSize:           8 << 10,
-		MaxConns:                  connectionLimit,
+		ReadBufferSize:            headerBuffer,
+		MaxConns:                  originLimit,
 		MaxConnWaitTimeout:        250 * time.Millisecond,
 		MaxIdleConnDuration:       time.Minute,
 		MaxIdemponentCallAttempts: 1,
@@ -95,15 +126,13 @@ func setPeerHeaders(ctx *fasthttp.RequestCtx) {
 // Forward returns true when the stream now owns release. Buffered replies can
 // release the route once the proxy has read the entire upstream response.
 func Forward(ctx *fasthttp.RequestCtx, upstream *fasthttp.HostClient, host string, release func()) bool {
-	switch string(ctx.Method()) {
-	case "GET", "POST", "PUT", "HEAD", "PATCH", "DELETE", "OPTIONS":
-	default:
+	if ctx.IsConnect() {
 		ctx.Error("unsupported method", 405)
 		return false
 	}
 	req := &ctx.Request
 	if len(req.Header.Peek("Upgrade")) > 0 {
-		ctx.Error("upgrades require native ingress", 501)
+		ctx.Error("unsupported protocol upgrade", 501)
 		return false
 	}
 	stripConnectionHeaders(&req.Header)
@@ -140,26 +169,55 @@ func Forward(ctx *fasthttp.RequestCtx, upstream *fasthttp.HostClient, host strin
 		return false
 	}
 	resp.Header.CopyTo(&ctx.Response.Header)
-	ctx.Response.SetBodyStream(&responseStream{resp.BodyStream(), resp, release}, resp.Header.ContentLength())
+	body := resp.BodyStream()
+	if len(resp.Header.PeekTrailerKeys()) != 0 {
+		body = &trailerReader{body, &resp.Header, &ctx.Response.Header}
+	}
+	ctx.Response.SetBodyStream(&responseStream{body, resp, release}, resp.Header.ContentLength())
 	ctx.Response.ImmediateHeaderFlush = true
 	return true
 }
 
+// BufferedResponseLimit caps the response held in memory before the client can read it.
+const BufferedResponseLimit = 64 << 10
+
 // streamResponse prevents a large download from retaining a full response per connection.
 func streamResponse(h *fasthttp.ResponseHeader) bool {
-	return h.ContentLength() < 0 || h.ContentLength() > 65536
+	return h.ContentLength() < 0 || h.ContentLength() > BufferedResponseLimit
 }
 
-// Server keeps streaming behavior consistent between the pooled image and the lab.
+// Server keeps streaming behavior consistent between Ingress and the lab.
 func Server(handler fasthttp.RequestHandler) *fasthttp.Server {
 	return &fasthttp.Server{
-		Handler:               handler,
-		StreamRequestBody:     true,
-		MaxRequestBodySize:    65536,
-		Concurrency:           connectionLimit,
-		NoDefaultServerHeader: true,
-		IdleTimeout:           time.Minute,
+		Handler: handler,
+		// Parsing a multipart form would rewrite boundaries and field order on the way to the app.
+		DisablePreParseMultipartForm: true,
+		ReadBufferSize:               headerBuffer,
+		StreamRequestBody:            true,
+		MaxRequestBodySize:           65536,
+		Concurrency:                  listenerLimit,
+		NoDefaultServerHeader:        true,
+		IdleTimeout:                  time.Minute,
 	}
+}
+
+// trailerReader copies declared trailer values only after the origin has finished the stream.
+type trailerReader struct {
+	io.Reader
+	from, to *fasthttp.ResponseHeader
+}
+
+// Read publishes trailers before the downstream writer terminates its final chunk.
+func (r *trailerReader) Read(p []byte) (int, error) {
+	n, err := r.Reader.Read(p)
+	if err == io.EOF {
+		for _, key := range r.to.PeekTrailerKeys() {
+			for _, value := range r.from.PeekAllTrailer(string(key)) {
+				r.to.AddBytesKV(key, value)
+			}
+		}
+	}
+	return n, err
 }
 
 // responseStream owns the upstream response until the downstream writer finishes.

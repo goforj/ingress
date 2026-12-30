@@ -43,9 +43,6 @@ func (r route) validateKey() error {
 		return errors.New("provide a lowercase --project name")
 	}
 	if r.Listen != "" {
-		if !native() {
-			return errors.New("--listen requires native Go ingress")
-		}
 		proto, port, _ := strings.Cut(r.Listen, ":")
 		n, err := strconv.Atoi(port)
 		if r.Domain != "" || (proto != "tcp" && proto != "udp") || err != nil || n < 1 || n > 65535 || strconv.Itoa(n) != port {
@@ -138,7 +135,7 @@ func run(args []string) error {
 	var r route
 	listeners := flags.String("listeners", "", "complete deployment listener map (JSON)")
 	flags.StringVar(&r.Project, "project", "", "Project that owns the route")
-	flags.StringVar(&r.Listen, "listen", "", "native listener, tcp:PORT or udp:PORT")
+	flags.StringVar(&r.Listen, "listen", "", "listener, tcp:PORT or udp:PORT")
 	flags.StringVar(&r.Domain, "domain", "", "public DNS name")
 	flags.StringVar(&r.Upstream, "upstream", "", "Docker alias and port")
 	if err := flags.Parse(args[1:]); err != nil {
@@ -160,7 +157,7 @@ func run(args []string) error {
 	if action == "serve" {
 		if flags.NFlag() != 0 {
 			if flags.NFlag() != 2 || r.Project == "" || *listeners == "" {
-				return errors.New("use serve --project NAME --listeners JSON with native Go ingress")
+				return errors.New("use serve --project NAME --listeners JSON")
 			}
 			return serveListeners(r.Project, *listeners)
 		}
@@ -229,8 +226,8 @@ func (r route) probe() error {
 // syncListeners reconciles only the listeners declared by this deployment, in one snapshot.
 func syncListeners(routes []route, project, raw string, probe bool) ([]route, error) {
 	var desired map[string]string
-	if !native() || !name.MatchString(project) || json.Unmarshal([]byte(raw), &desired) != nil || desired == nil {
-		return nil, errors.New("expected native ingress, a project and a JSON listener map")
+	if !name.MatchString(project) || json.Unmarshal([]byte(raw), &desired) != nil || desired == nil {
+		return nil, errors.New("expected a project and a JSON listener map")
 	}
 	next := make([]route, 0, len(routes)+len(desired))
 	for _, r := range routes {

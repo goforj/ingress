@@ -35,12 +35,11 @@ def launch(args, folder, env):
     ):
         os.execv(docker, [docker, *args])
     target = ["--host", env["LAB_HOST"]]
-    variant = ["--label", "dev.goforj.ingress.variant=pooled"] if env["LAB_VARIANT"] == "pooled" else []
     expected = [
         "run", "-d", "--pull=never", "--name", "forj-ingress",
         "--label", "dev.goforj.proxy=go-v1", "--restart", "unless-stopped",
         "-p", "80:80", "-p", "443:443", "-v", "forj-ingress-data:/data",
-        "--stop-timeout", "35", *variant,
+        "-v", "/etc/forj:/etc/forj:ro", "--stop-timeout", "35",
     ]
     if args[:-1] != target + expected or not re.fullmatch(r"sha256:[0-9a-f]{64}", args[-1]):
         raise RuntimeError("unexpected managed proxy launch, check the CLI and lab adapter")
@@ -51,7 +50,7 @@ def launch(args, folder, env):
 
     edge = run(
         "create", "--pull=never", "--name", "forj-ingress", "--label", "dev.goforj.proxy=go-v1",
-        "--stop-timeout", "35", *variant, "-v", "/data", *json.loads(env["LAB_OPTIONS"]), args[-1],
+        "--stop-timeout", "35", "-v", "/data", *json.loads(env["LAB_OPTIONS"]), args[-1],
     )
     (folder / "edge.id").write_text(edge)
     run("cp", folder.parent / "ingress", edge + ":/etc/")

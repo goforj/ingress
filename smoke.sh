@@ -7,7 +7,7 @@ tmp=$(mktemp -d /tmp/ingress-smoke.XXXXXX)
 prefix=ingress-test-$$
 proxy=$prefix-edge
 net=$prefix-net
-client=$(awk '/^FROM nginx:/{print $2}' Dockerfile)
+client=$(python3 -B -c 'import sys; sys.path.insert(0, "bench"); from proxies import NGINX; print(NGINX)')
 test_tls=0
 cleanup() {
  docker rm -f "$proxy" "$prefix-ca" >/dev/null 2>&1 || true

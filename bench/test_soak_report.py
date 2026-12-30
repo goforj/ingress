@@ -102,6 +102,33 @@ class SoakReplay(unittest.TestCase):
         self.assertEqual(replay.returncode, 0)
         self.assertEqual(replay.stdout, text)
 
+    def test_current_four_proxy_run(self):
+        self.plan["images"] = {e: e for e in soak_report.CURRENT_ENGINES}
+        self.plan["image_ids"] = dict(self.plan["images"])
+        self.rows = [row for row in self.rows if row["engine"] != "pooled"]
+        for row in self.rows:
+            if row["engine"] == "native":
+                row["engine"] = "go"
+        self.write()
+        files, passed = soak_report.artifacts(self.root)
+        self.assertTrue(passed)
+        text = files["report.md"]
+        self.assertIn("| Metric | GoForj | Traefik | Caddy | NGINX |", text)
+        self.assertIn("All four proxies", text)
+        self.assertNotIn("GoForj native", text)
+        self.assertNotIn("GoForj pooled", text)
+        self.assertIn("all four proxies, sampled", text)
+        self.assertIn("GoForj", files["memory.svg"])
+        self.rows[4]["traffic"]["api"]["errors"] = 1
+        self.write()
+        text, passed = soak_report.report(*soak_report.load(self.root))
+        self.assertFalse(passed)
+        self.assertIn("| GoForj | `api` | 1 | 1 | 1 |", text)
+        self.plan["images"]["extra"] = "invalid"
+        self.write()
+        with self.assertRaisesRegex(ValueError, "distinct proxy images"):
+            soak_report.load(self.root)
+
     def test_driver_writes_report_and_exits_nonzero_on_failure(self):
         with contextlib.redirect_stdout(io.StringIO()):
             soak.finish(self.root)

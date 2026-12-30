@@ -227,7 +227,7 @@ func runSoak() {
 		launch(ctx, "tcp", 1, 200*time.Millisecond)
 		launch(ctx, "udp", 1, 200*time.Millisecond)
 	}
-	if engine == "native" || engine == "pooled" {
+	if engine == "go" || engine == "native" || engine == "pooled" {
 		wg.Go(func() { observeOrigin(ctx, roots, out) })
 	}
 	wg.Go(func() {

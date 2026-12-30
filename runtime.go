@@ -11,9 +11,7 @@ import (
 	"net"
 	"net/http"
 	"os"
-	"os/exec"
 	"path/filepath"
-	"syscall"
 	"time"
 )
 
@@ -56,7 +54,7 @@ func decodeRoutes(data []byte) ([]route, error) {
 	return routes, nil
 }
 
-// install validates the candidate on the same filesystem before atomic replacement.
+// install syncs the candidate on the same filesystem before atomic replacement.
 func install(data []byte) error {
 	f, err := os.CreateTemp(filepath.Dir(configPath), ".candidate-*")
 	if err != nil {
@@ -67,24 +65,13 @@ func install(data []byte) error {
 	if err := errors.Join(w, f.Sync(), f.Close()); err != nil {
 		return err
 	}
-	if native() {
-		return os.Rename(f.Name(), configPath)
-	}
-	if out, err := exec.Command("nginx", "-t", "-c", f.Name()).CombinedOutput(); err != nil {
-		return fmt.Errorf("validate NGINX: %w: %s", err, out)
-	}
 	return os.Rename(f.Name(), configPath)
 }
 
-// serve releases the startup lock before handing signal handling to the selected server.
+// serve releases the startup lock before handing signal handling to the Go server.
 func serve() error {
 	if err := os.MkdirAll("/data/acme", 0700); err != nil {
 		return err
-	}
-	if !native() {
-		if err := os.Chown("/data/acme", 101, 101); err != nil {
-			return err
-		}
 	}
 	lock, err := acquire()
 	if err != nil {
@@ -102,11 +89,8 @@ func serve() error {
 	if err := install(data); err != nil {
 		return err
 	}
-	if native() {
-		lock.Close()
-		return serveNative(routes)
-	}
-	return syscall.Exec("/usr/sbin/nginx", []string{"nginx", "-c", configPath, "-g", "daemon off;"}, os.Environ())
+	lock.Close()
+	return serveNative(routes)
 }
 
 // healthy checks the active workers over loopback without exposing a control API.
@@ -125,24 +109,6 @@ func healthy(version string) error {
 		return errors.New("ingress has not activated the requested configuration")
 	}
 	return nil
-}
-
-// reload requires the new workers to acknowledge a change before reporting success.
-func reload(version string) error {
-	if native() {
-		return reloadNative(version)
-	}
-	if out, err := exec.Command("nginx", "-s", "reload", "-c", configPath).CombinedOutput(); err != nil {
-		return fmt.Errorf("reload NGINX: %w: %s", err, out)
-	}
-	deadline := time.Now().Add(8 * time.Second)
-	for {
-		err := healthy(version)
-		if err == nil || time.Now().After(deadline) {
-			return err
-		}
-		time.Sleep(50 * time.Millisecond)
-	}
 }
 
 // apply preserves the previous snapshot when a syntactically valid reload fails.

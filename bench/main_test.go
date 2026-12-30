@@ -60,7 +60,7 @@ func TestForwarding(t *testing.T) {
 				status       int
 			}{
 				{"GET", "/load?q=3", 200}, {"GET", "/missing?x=4", 404}, {"GET", "/a%2Fb//part?key=a%2Fb&key=c", 200},
-				{"DELETE", "/remove", 200}, {"HEAD", "/probe", 200}, {"PATCH", "/update", 200}, {"OPTIONS", "/options", 200}, {"TRACE", "/unsupported", 405},
+				{"DELETE", "/remove", 200}, {"HEAD", "/probe", 200}, {"PATCH", "/update", 200}, {"OPTIONS", "/options", 200}, {"PROPFIND", "/collection", 200}, {"CONNECT", "/unsupported", 405},
 			} {
 				req, err := http.NewRequest(tc.method, scheme+"://"+listener.Addr().String()+tc.path, nil)
 				if err != nil {
