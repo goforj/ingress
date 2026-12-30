@@ -4,7 +4,7 @@ Run commands from the repository root. Start with [the Docker guide](docs/docker
 
 ## Verify a checkout
 
-Run `./bench/verify` before and after a change. It runs race tests and vet for the root and `bench` modules, checks saved reports in temporary directories, and verifies the release archive checker against synthetic images. For offline replay alone, run `python3 -B -m unittest discover -s bench`.
+Run `./bench/verify` before and after a change. It runs race tests and vet for the root, `bench` and `scripts` modules, checks saved reports in temporary directories, and verifies the release archive checker against synthetic images. For offline replay alone, run `python3 -B -m unittest discover -s bench`.
 
 | Change | Start here |
 |---|---|
@@ -15,7 +15,7 @@ Run `./bench/verify` before and after a change. It runs race tests and vet for t
 | TCP and UDP listeners and relays | `ports.go`, `listen_*.go`, `internal/transport/` |
 | Build and integration checks | `Dockerfile`, `smoke.sh`, `bench/smoke-ports`, `.github/workflows/image.yml` |
 
-Build the shipping image with `docker build -t forj-ingress:dev .`. Protocol handling and buffer reuse are internal decisions. Keep one Docker build and one set of defaults. Both modules require Go 1.26. Preserve the relative module replacement so the benchmark driver exercises the checkout. When adding build inputs, update both `.dockerignore` and `package_native` in `bench/run`. A local Docker build can succeed even when the remote benchmark archive is missing a file.
+Build the shipping image with `docker build -t forj-ingress:dev .`. Protocol handling and buffer reuse are internal decisions. Keep one Docker build and one set of defaults. The proxy and benchmark driver require Go 1.26. The separate `scripts` module uses Go 1.27 for `goforj.dev/command`. Preserve the relative module replacement so the benchmark driver exercises the checkout. When adding build inputs, update both `.dockerignore` and `package_native` in `bench/run`. A local Docker build can succeed even when the remote benchmark archive is missing a file.
 
 ## Maintain the command line
 
@@ -37,4 +37,4 @@ Use [the report reader](bench/README.md#read-a-soak-report) to inspect a live ru
 
 ## Ship the image
 
-Follow [Release GoForj Ingress](docs/releasing.md) for the exact tag, verification and recovery commands. A merge runs checks. Pushing a version tag from tested main publishes one multi-platform image for Linux AMD64 and ARM64. Check the GitHub release with `./scripts/verify_release.py` and exercise the downloaded images. Keep the GoForj CLI pin and any running proxy upgrades separate from an Ingress release.
+Follow [Release GoForj Ingress](docs/releasing.md) for the exact tag, verification and recovery commands. A merge runs checks. Pushing a version tag from tested main publishes one multi-platform image for Linux AMD64 and ARM64. Check the GitHub release with `./scripts/verify-release` and exercise the downloaded images. Keep the GoForj CLI pin and any running proxy upgrades separate from an Ingress release.

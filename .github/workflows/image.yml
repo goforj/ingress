@@ -66,5 +66,5 @@ jobs:
             docker image save --platform "linux/$arch" "$image" | gzip -n > "dist/ingress-$arch.tar.gz"
           done
           (cd dist && sha256sum ingress-*.tar.gz > SHA256SUMS)
-          ./scripts/verify_release.py "$version" dist
+          ./scripts/verify-release "$version" dist
           gh release create "$version" --verify-tag --generate-notes dist/ingress-*.tar.gz dist/SHA256SUMS
