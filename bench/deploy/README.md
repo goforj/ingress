@@ -16,7 +16,7 @@ python3 -B bench/deploy/lab.py --host docker@lab \
   --image ingress:lab --cases smoke --output /tmp/check-go
 ```
 
-To exercise a fresh host, replace `--image` with `--bootstrap`. Use a CLI built with the single-runtime Ingress integration. It downloads the pinned source and builds the default image on the host. Both Apps supply only their host and domain for routing. The second App must reuse the first App's proxy.
+To exercise a fresh host, replace `--image` with `--bootstrap`. Use a CLI that pins the Ingress revision you want to test. It downloads the pinned source and builds the default image on the host. Both Apps supply only their host and domain for routing. The second App must reuse the first App's proxy.
 
 ```sh
 python3 -B bench/deploy/lab.py --host docker@lab \
@@ -32,7 +32,7 @@ python3 -B bench/deploy/lab.py --host docker@lab \
   --image ingress:lab --controls --output /tmp/go-results
 ```
 
-The default run uses the one GoForj image. For legacy NGINX migration tests, pass `--variant release --image` with a trusted local legacy image. Use a distinct tag for each build. The command removes its generated projects, containers, networks and volumes on exit. The supplied Ingress image and the results stay available.
+The default run uses GoForj Ingress. For legacy NGINX migration tests, pass `--variant release --image` with a trusted local legacy image. Use a distinct tag for each build. The command removes its generated projects, containers, networks and volumes on exit. The supplied Ingress image and the results stay available.
 
 ## What the test measures
 

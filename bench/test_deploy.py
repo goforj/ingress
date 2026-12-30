@@ -376,13 +376,19 @@ class DeploymentTest(unittest.TestCase):
         root = Path(__file__).parent / "observations" / "forj-deploy-7cd30aa"
         runs = sorted(root.glob("run-*"))
         self.assertEqual(len(runs), 3)
-        page = (root.parents[2] / "BENCHMARKS.md").read_text()
-        self.assertIn("| Go native | 0 | 0 | 0 |", page)
-        self.assertIn("| Go pooled | 0 | 0 | 27,943 |", page)
-        self.assertIn("| Traefik | N/A | 0 | 556,603 |", page)
-        self.assertIn("| Caddy | N/A | 0 | 0 |", page)
-        self.assertIn("| NGINX | 4 | 63,957 | 0 |", page)
-        native = replay.load_runs(runs)["native"]
+        historical = replay.load_runs(runs)
+        expected = {
+            "native": ("0", "0", "0"),
+            "pooled": ("0", "0", "27,943"),
+            "traefik": ("N/A", "0", "556,603"),
+            "caddy": ("N/A", "0", "0"),
+            "release": ("4", "63,957", "0"),
+        }
+        for name, misses in expected.items():
+            stats = replay.metrics(historical[name])
+            actual = tuple(stats.get((case, "misses"), "N/A") for case in ("switch", "ramp", "pressure"))
+            self.assertEqual(actual, misses, name)
+        native = historical["native"]
         totals = [
             row
             for case in ("switch", "ramp", "pressure")
@@ -515,7 +521,6 @@ class DeploymentTest(unittest.TestCase):
             "LAB_DOCKER": "/bin/docker",
             "LAB_HOST": "ssh://lab",
             "LAB_OPTIONS": json.dumps(lab.proxy_options("private-network")),
-            "LAB_VARIANT": "native",
         }
         target = ["--host", env["LAB_HOST"]]
         with patch.object(bootstrap.subprocess, "check_output", return_value="edge\n") as execute:
@@ -548,7 +553,7 @@ class DeploymentTest(unittest.TestCase):
     def test_default_launch_rejects_legacy_pooled_label(self):
         record = Path(__file__).parent / "observations" / "forj-deploy-856b4f73"
         pooled = json.loads((record / "pooled-cli/launch.json").read_text())
-        env = bootstrap.environment(self.path, "docker@lab", lab.proxy_options("lab"), "go")
+        env = bootstrap.environment(self.path, "docker@lab", lab.proxy_options("lab"))
         target = ["--host", env["LAB_HOST"]]
         with patch.object(bootstrap.subprocess, "check_output") as execute:
             with self.assertRaisesRegex(RuntimeError, "unexpected"):
@@ -557,15 +562,14 @@ class DeploymentTest(unittest.TestCase):
 
     def test_first_deployment_checks_selection_and_cleans_up_on_failure(self):
         for mode in ("not-created", "error", "wrong-engine", "wrong-image", "go"):
-            variant = "go"
-            args = SimpleNamespace(host="docker@lab", output=self.path, variant=variant)
+            args = SimpleNamespace(host="docker@lab", output=self.path)
             root = self.path / mode
             root.mkdir()
 
             def deploy(host, temp, name, *extra, env):
                 self.assertEqual((host, temp, name), (args.host, root, "shop"))
                 self.assertEqual(extra, ())
-                self.assertEqual(env["LAB_VARIANT"], variant)
+                self.assertEqual(env["LAB_HOST"], "ssh://" + host)
                 folder = root / "bootstrap"
                 if mode != "not-created":
                     (folder / "edge.id").write_text("edge")

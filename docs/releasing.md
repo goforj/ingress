@@ -12,7 +12,7 @@ The [Ingress workflow](../.github/workflows/image.yml) owns publishing. A pull r
 
 1. For a performance change, [compare matching runs](../bench/README.md#improve-a-workload) and keep the baseline, comparison and tradeoffs with the PR. Reuse the recorded results for a documentation-only change.
 2. Update the [Docker setup](../README.md#start-ingress-once-per-host), [archive download](docker.md#prebuilt-images) and other image tags in the [Docker guide](docker.md). Note any change to TLS storage, ports, labels, compatibility or [host migration](migrate-nginx.md). Publishing images leaves the GoForj CLI source pin and installed proxies unchanged.
-3. Run `./bench/verify` at the repository root. The PR workflow tests HTTPS, TCP and UDP on the default image and checks a two-domain cutover from v0.1.0 and rollback. Review the checks and squash-merge the PR.
+3. Run `./bench/verify` at the repository root. The PR workflow checks live route changes on 3,072 TLS connections, tests HTTPS, TCP and UDP on the default image and checks a two-domain cutover from v0.1.0 and rollback. Review the checks and squash-merge the PR.
 
 ## Tag the tested commit
 
@@ -20,7 +20,7 @@ Use a clean checkout, Git and an authenticated GitHub CLI. Set `version` to the 
 
 ```sh
 version=v0.3.0
-pr=1
+pr=4
 git fetch origin main --tags
 revision=$(gh pr view "$pr" --repo goforj/ingress --json mergeCommit --jq '.mergeCommit.oid')
 git merge-base --is-ancestor "$revision" origin/main

@@ -13,6 +13,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Check all Go modules and replay benchmark records
         run: ./bench/verify
+      - name: Switch routes on 3,072 persistent TLS connections
+        run: go test -tags integration -run '^TestSharedKeepAlive$' -count=1 .
       - name: Verify the default image serves HTTPS, TCP and UDP with Go
         run: |
           docker build -t forj-ingress:dev .

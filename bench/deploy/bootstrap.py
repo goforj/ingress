@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Isolate the first managed proxy launch without choosing its engine or image for the CLI."""
+"""Isolate the first managed proxy launch without choosing an image for the CLI."""
 
 import json
 import os
@@ -10,7 +10,7 @@ import sys
 from pathlib import Path
 
 
-def environment(root, host, options, variant):
+def environment(root, host, options):
     """Install this adapter only on the first forj deploy subprocess's PATH."""
     folder = root / "bootstrap"
     folder.mkdir()
@@ -23,12 +23,11 @@ def environment(root, host, options, variant):
         LAB_DOCKER=shutil.which("docker"),
         LAB_HOST="ssh://" + host,
         LAB_OPTIONS=json.dumps(options),
-        LAB_VARIANT=variant,
     )
 
 
 def launch(args, folder, env):
-    """Reject any unexpected port, volume, target or engine before starting the proxy."""
+    """Reject any unexpected port, volume or target before starting the proxy."""
     docker = env["LAB_DOCKER"]
     if "run" not in args or not any(
         "forj-ingress" in arg or arg.startswith(("-p", "--publish")) for arg in args

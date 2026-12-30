@@ -36,8 +36,8 @@ The [before](before.txt) and [after](after.txt) runs used one listener. The driv
 In a clean Linux checkout, run these commands from the repository root. Replace `docker@lab` with your [Docker host](../../README.md#set-up-the-lab). Use [the profile instructions](../../README.md#profile-the-go-proxy) to read the CPU samples. The harness keeps the raw profiles under `bench/results/`.
 
 ```sh
-./bench/run --host docker@lab --pooled --profile --cases udp --clients 4 --seconds 12 --repeat 2
-./bench/run --host docker@lab --pooled --cases udp --clients 4 --seconds 7 --repeat 4 --record udp-control
+./bench/run --host docker@lab --profile --cases udp --clients 4 --seconds 12 --repeat 2
+./bench/run --host docker@lab --cases udp --clients 4 --seconds 7 --repeat 4 --record udp-control
 GOMAXPROCS=2 go test ./internal/transport -run '^$' -bench '^BenchmarkUDP$' -benchmem -benchtime=2s -count=3
 
 git apply --unidiff-zero bench/experiments/udp-ready/change.patch

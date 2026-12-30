@@ -2,7 +2,7 @@
 
 These examples use the `forj-ingress` proxy from the [Docker setup](../README.md#serve-an-app) and a running container called `shop-app`.
 
-[Connect an app](#connect-a-container) · [Switch versions](#switch-versions) · [Choose an image](#choose-an-image) · [Test from source](#test-from-source)
+[Connect an app](#connect-a-container) · [Switch versions](#switch-versions) · [Install a release](#prebuilt-images) · [Test from source](#test-from-source)
 
 ## Connect a container
 
@@ -67,53 +67,36 @@ Both Go images use [CertMagic](https://github.com/caddyserver/certmagic) to issu
 
 If you used an earlier Go preview, switching from `/data/go-acme` to `/data/certmagic` requires new certificate orders. [Plan the cutover](migrate-nginx.md#update-an-existing-go-image).
 
-## Choose an image
+## Install or update Ingress
 
-Start with standard Go. Choose the pooled build after checking its HTTP/1.1 limits against your app's traffic.
+The [Docker quickstart](../README.md#start-ingress-once-per-host) and [GoForj CLI](../README.md#deploy-with-goforj) build the same Dockerfile. On a new host, `forj deploy --domain shop.example.com` verifies the pinned source and starts the proxy. Every app on the host shares that proxy.
 
-| Image | Docker build | GoForj CLI | Traffic |
-|---|---|---|---|
-| [Standard Go](../README.md#start-ingress-once-per-host) | Default | Default on new hosts | HTTP, HTTPS, WebSockets, TCP, UDP |
-| [Pooled Go](#pooled-http11) | `--target pooled` | `--ingress pooled` | Same protocols, with HTTP/1.1 limits |
-| [NGINX v0.1.0](https://github.com/goforj/ingress/releases/tag/v0.1.0) | Release archive | Existing hosts | HTTP, HTTPS, WebSockets |
-
-**Existing hosts keep their proxy.** An NGINX v0.1.0 reload can interrupt requests, including POSTs. [Plan a host-wide migration](migrate-nginx.md) before switching to Go.
-
-### Select an image with the GoForj CLI
-
-On a fresh host, the [GoForj CLI preview](../README.md#deploy-with-goforj) verifies the pinned source and builds the standard Go image.
-
-Use `--ingress native` or `--ingress pooled` to require that engine. If a different one already serves the host, the CLI stops the deployment and leaves the running proxy in place.
-
-To use a trusted Go image already on a fresh host, set `FORJ_INGRESS_IMAGE` for the first deployment and omit `--ingress`. This bypasses the verified build. For NGINX compatibility testing, build this checkout with `--target nginx`.
+Deploying an app leaves the running proxy in place. Schedule a maintenance window to [update Ingress](migrate-nginx.md#update-an-existing-go-image) or [migrate a v0.1.0 host from NGINX](migrate-nginx.md). Replacing the proxy interrupts connections to every app.
 
 ### Prebuilt images
 
-Run this on the Docker host to download the matching [release archive](https://github.com/goforj/ingress/releases/tag/v0.2.0), verify its checksum and load the image. No registry login is required. For the pooled build, change the second line to `suffix='-pooled'`.
+To skip the build, download the [release archive](https://github.com/goforj/ingress/releases/tag/v0.3.0) for the Docker host, verify its checksum and load it. No registry login is required.
 
 ```sh
-version=v0.2.0
-suffix=''
+version=v0.3.0
 arch=$(docker version --format '{{.Server.Arch}}')
-archive="ingress$suffix-$arch.tar.gz"
+archive="ingress-$arch.tar.gz"
 release="https://github.com/goforj/ingress/releases/download/$version"
 curl -fsSLO "$release/$archive" &&
   curl -fsSL "$release/SHA256SUMS" | grep -F "  $archive" | sha256sum -c - &&
   docker load -i "$archive" &&
-  docker tag "ghcr.io/goforj/ingress:$version$suffix" "forj-ingress:$version$suffix"
+  docker tag "ghcr.io/goforj/ingress:$version" "forj-ingress:$version"
 ```
 
 Start the proxy with the [`docker run` command](../README.md#start-ingress-once-per-host).
 
-### Pooled HTTP/1.1
+### HTTP behavior and limits
 
-The pooled build reuses buffers and upstream connections. HTTP/2 and protocol upgrades use Go's standard reverse proxy. [Compare the two Go images](../bench/README.md#compare-the-two-go-images).
+Ingress negotiates HTTP/1.1 or HTTP/2 for each TLS connection. It reuses upstream connections and buffers, streams large transfers and forwards WebSocket upgrades automatically. The app receives the original method, including WebDAV methods such as `PROPFIND`. Ingress rejects `CONNECT` on HTTPS.
 
-- The pooled path accepts GET, HEAD, POST, PUT, PATCH, DELETE and OPTIONS. Other HTTP/1.1 methods return 405.
-- The listener accepts 2,048 concurrent connections. Each route can open 2,048 upstream connections. When all are busy, a request waits up to 250 ms before returning 502.
-- Earlier builds limited each route to 1,024 upstream connections. [Update the image](migrate-nginx.md#update-an-existing-go-image) during maintenance to raise the limit.
-
-Build with `--target pooled` or set `suffix='-pooled'` in the [archive download](#prebuilt-images). Use `forj-ingress:v0.2.0-pooled` as the image tag in the [startup commands](../README.md#start-ingress-once-per-host).
+- Each public HTTP listener accepts up to 8,192 concurrent connections. HTTP/1.1 request and response headers must fit in a 16 KiB buffer, including the start line.
+- The HTTP/1.1 pool for each route opens up to 2,048 connections on demand. If all are busy, a request waits up to 250 ms for a free connection before returning 502.
+- Persistent connections idle for up to one minute. The HTTP/1.1 pool allows up to five minutes between reads from the app. For a quiet event stream, send a heartbeat more often than that.
 
 ## Test from source
 
@@ -123,7 +106,7 @@ Run the race tests, vet and benchmark replay with Go 1.26 or later, a C compiler
 ./bench/verify
 ```
 
-### Try native Go
+### Try HTTPS, TCP and UDP
 
 On a Linux Docker host with Go and OpenSSL, test HTTPS and raw ports privately. The HTTPS test uses a temporary ACME server for HTTP-01, TLS-ALPN-01 and certificate rotation. It publishes no host ports.
 
@@ -133,6 +116,6 @@ docker build -t forj-ingress:dev .
 ./bench/smoke-ports forj-ingress:dev
 ```
 
-For the pooled build, add `--target pooled` to the build command. Set `TEST_RENEWAL=1` on the HTTPS test to wait for a five-minute certificate to renew.
+Set `TEST_RENEWAL=1` on the HTTPS test to wait for a five-minute certificate to renew.
 
-[Release images](releasing.md) · [MIT license](../LICENSE)
+[Release Ingress](releasing.md) · [MIT license](../LICENSE)

@@ -60,7 +60,7 @@ Run these commands from the root of a clean Ingress checkout. Replace `docker@la
 ```sh
 patches=bench/experiments/tcp-relay
 for clients in 4 64 1000; do
-  ./bench/run --host docker@lab --pooled --cases tcp --clients "$clients" \
+  ./bench/run --host docker@lab --cases tcp --clients "$clients" \
     --seconds 7 --repeat 4 --record "shared-$clients"
 done
 for variant in portable bounded; do

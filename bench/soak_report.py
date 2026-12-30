@@ -271,18 +271,20 @@ def report(plan, series):
         if plan["minutes"] == 1
         else f"{minutes:,} of {plan['minutes']:,} minutes"
     )
+    current = names == CURRENT_ENGINES
+    count = "four" if current else "five"
+    live_proxy = "GoForj" if current else "the Go images"
+    switch_target = "GoForj" if current else "both Go images"
     text = [
         "# Ingress soak test",
         f"**{state}.** {duration} from {start} UTC on Linux {plan['arch']}, Docker {plan['docker']}.",
-        "These clients sent traffic at fixed rates. All five proxies ran concurrently, each with one CPU and 256 MiB. Stock Caddy skipped the raw TCP and UDP checks. Only the Go images exercised HTTP/2 route switches and short-lived ACME certificates. Totals reflect those differences.",
+        f"These clients sent traffic at fixed rates. All {count} proxies ran concurrently, each with one CPU and 256 MiB. Stock Caddy skipped the raw TCP and UDP checks. Only {live_proxy} exercised HTTP/2 route switches and short-lived ACME certificates. Totals reflect those differences.",
         table(numbers, names),
         *notes,
-        "Each five-minute cycle included a ten-second burst and an upstream switch on both Go images. A switch window must include both backend names. Each later minute must show only the selected name. A certificate renewal counts when the live certificate has a later expiry.",
+        f"Each five-minute cycle included a ten-second burst and an upstream switch on {switch_target}. A switch window must include both backend names. Each later minute must show only the selected name. A certificate renewal counts when the live certificate has a later expiry.",
         "Memory and socket figures are minute samples. The opening and closing memory figures are medians. CPU includes management requests. API latency is the p99 of successful requests in each minute. The driver skips missed ticks when a reply runs late.",
         *traffic_errors(series),
     ]
-    if names == CURRENT_ENGINES:
-        text = [part.replace("All five proxies", "All four proxies").replace("the Go images", "GoForj").replace("both Go images", "GoForj") for part in text]
     return "\n\n".join(text) + "\n", passed and not live
 
 

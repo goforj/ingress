@@ -17,7 +17,7 @@ For standalone Docker, use a separate proxy to change ports independently of HTT
 ```sh
 docker run -d --name game-ports --network game --read-only \
   --restart unless-stopped --stop-timeout 35 \
-  -p 9000:9000/tcp -p 9000:9000/udp forj-ingress:v0.2.0 \
+  -p 9000:9000/tcp -p 9000:9000/udp forj-ingress:v0.3.0 \
   serve --project game \
   --listeners '{"tcp:9000":"game-server:7000","udp:9000":"game-server:7000"}'
 docker exec game-ports ingress health
@@ -33,7 +33,7 @@ Publish only the ports you need. Adding ports later requires recreating the prox
 docker run -d --name forj-ingress --restart unless-stopped --stop-timeout 35 \
   -v forj-ingress-data:/data -v /etc/forj:/etc/forj:ro \
   -p 80:80 -p 443:443 -p 9000:9000/tcp -p 9000:9000/udp \
-  forj-ingress:v0.2.0
+  forj-ingress:v0.3.0
 ```
 
 Connect the proxy to the `game` network where `game-server` listens on port 7000. Register each listener separately.

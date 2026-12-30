@@ -202,7 +202,7 @@ def deploy_app(host, root, name, *extra, env=None):
 
 def first_deployment(stack, root, net, args):
     """Let the CLI select and build its default GoForj image on a fresh host."""
-    env = bootstrap.environment(root, args.host, proxy_options(net), args.variant)
+    env = bootstrap.environment(root, args.host, proxy_options(net))
     folder = root / "bootstrap"
     edge = None
     try:

@@ -2,12 +2,12 @@
 
 Compare GoForj Ingress, Traefik, Caddy, and NGINX side by side. Every new run prints the same four columns in the terminal and saves them in Markdown. The tables show verified throughput, errors, p99 latency, peak memory, and CPU time per verified operation.
 
-[Full workload sweep](observations/pooled-sweep-486fcca/report.md) · [Deployment results](observations/forj-deploy-7cd30aa/report.md) · [Run a deployment](deploy/README.md) · [Verify a checkout](#verify-a-checkout) · [Improve a workload](#improve-a-workload) · [Compare a change](#compare-a-change) · [Workloads](#choose-a-workload) · [Profiling](#profile-the-go-proxy) · [Saved results](#keep-or-replay-a-run)
+[Full workload sweep](../BENCHMARKS.md#complete-workload-sweep) · [Deployment results](../BENCHMARKS.md#two-apps-on-one-host) · [Run a deployment](deploy/README.md) · [Verify a checkout](#verify-a-checkout) · [Improve a workload](#improve-a-workload) · [Compare a change](#compare-a-change) · [Workloads](#choose-a-workload) · [Profiling](#profile-the-go-proxy) · [Saved results](#keep-or-replay-a-run)
 
 For a short comparison of persistent HTTPS and mixed API requests, replace `docker@lab` with your [Linux Docker host](#set-up-the-lab). Run this from the repository root.
 
 ```sh
-./bench/run --host docker@lab --pooled --cases tls api --seconds 5 --repeat 2
+./bench/run --host docker@lab --cases tls api --seconds 5 --repeat 2
 ```
 
 ## Verify a checkout
@@ -20,15 +20,21 @@ python3 -B -m unittest discover -s bench
 
 The tests rebuild reports, CSV files, and comparisons in temporary directories. A passing run ends with `OK` and leaves the checkout untouched.
 
-For the full CI checks before Docker, install Go 1.26 or later and a C compiler for the race detector. Run the following command to include all three Go modules, the pooled TLS integration and release archive checks.
+For the full CI checks before Docker, install Go 1.26 or later and a C compiler for the race detector. Run the following command to include both Go modules, TLS integration tests and the release archive checks.
 
 ```sh
 ./bench/verify
 ```
 
+To check route changes across 3,072 open TLS connections, run the integration test on a machine with at least 8,192 available file descriptors. It uses loopback, sends one request before and one after a route change on every socket, and forbids reconnects.
+
+```sh
+go test -tags integration -run '^TestSharedKeepAlive$' -count=1 .
+```
+
 ## Set up the lab
 
-Use a Git checkout, Go 1.26 or later, Python 3.10 or later, and OpenSSH with `scp`. The runner builds a Linux binary locally for the target architecture. It copies the binary, worker, and proxy configurations to a temporary directory over SSH. For the deployable images it also copies the Docker build inputs. The remote host needs no repository checkout or Go installation.
+Use a Git checkout, Go 1.26 or later, Python 3.10 or later, and OpenSSH with `scp`. The runner builds a Linux binary locally for the target architecture. It copies the binary, worker, and proxy configurations to a temporary directory over SSH. It includes the Docker build inputs for Ingress. The remote host needs no repository checkout or Go installation.
 
 Use a quiet amd64 or arm64 Linux host with nine CPU cores and 12 GiB available for containers. The SSH user needs access to the local Docker daemon, readable cgroup v2 metrics, Python 3.10 or later, and OpenSSL with `-addext`. Docker needs access to the pinned images and build dependencies. Replace `docker@lab` with your SSH destination. Omit `--host` to run directly on a suitable Linux machine.
 
@@ -40,7 +46,7 @@ flowchart LR
 
 The runner tests one proxy at a time on an internal Docker network. Each container has a 4 GiB memory limit. The runner creates a temporary certificate and publishes no host ports. On normal exit it removes the containers, network, and scratch files. Docker keeps cached images.
 
-Each proxy gets the same certificate, backend, client concurrency, and resource limits. The client verifies TLS 1.3 and uses HTTP/1.1 for HTTPS. The runner pins the Traefik and Caddy images in [proxies.py](proxies.py) and NGINX in the [Dockerfile](../Dockerfile). The report includes the image digests.
+Each proxy gets the same certificate, backend, client concurrency, and resource limits. The client verifies TLS 1.3 and uses HTTP/1.1 for HTTPS. The runner pins all three control images in [proxies.py](proxies.py). The report includes the image digests.
 
 The stock Caddy image has no raw TCP or UDP module. Those cells show `N/A`. HTTP redirects check the exact HTTPS destination. Traefik returns 301 for the test GET, while GoForj, Caddy, and NGINX return 308.
 
@@ -50,29 +56,29 @@ Start with a concrete symptom, such as rising p99 during uploads. Pick the small
 
 | Change | Start with | Check before merging |
 |---|---|---|
-| HTTP forwarding, buffers or redirects | http, tls, api | Uploads, downloads, streams, fresh TLS and the other Go build |
+| HTTP forwarding, buffers or redirects | http, tls, api | Uploads, downloads, streams, fresh TLS and route changes |
 | TCP or UDP relays | tcp, udp | Low and high concurrency, idle connections and listener changes |
-| TLS policy or live routes | [Private HTTPS test](../docs/docker.md#try-native-go) | [Deployment under load](deploy/README.md) and [certificate renewal](#run-a-soak-test) |
+| TLS policy or live routes | [Private HTTPS test](../docs/docker.md#try-https-tcp-and-udp) | [Deployment under load](deploy/README.md) and [certificate renewal](#run-a-soak-test) |
 
-1. **Record a clean baseline.** Use `--native` for the standard image or `--pooled` for the optional path. Omitting both tests a fixed backend. Record the same host, driver, proxy versions, concurrency and limits on both sides.
+1. **Record a clean baseline.** Run `./bench/run` before editing Ingress. Record the same host, driver, proxy versions, concurrency and limits on both sides.
 2. **Measure the cause.** Use a [CPU profile](#profile-the-go-proxy), [heap samples](#profile-memory-under-load) or a focused Go benchmark in a separate run. Write a regression test for the behavior you need to preserve. Change one thing at a time.
 3. **Compare clean commits.** Commit the baseline record and candidate code before the measured rerun. Check `plan.json` for the expected commit and a false dirty flag. Use `--compare` to inherit the baseline settings. A changed driver, backend, control image or workload needs a new baseline.
 4. **Check the tradeoff.** Inspect errors, p99, CPU per verified operation and peak memory alongside throughput. If all proxies move together or the gain is inside the run-to-run range, repeat the comparison. Keep failed and unsupported cells visible. Reject a faster path that drops traffic or weakens authentication, TLS, request handling or isolation.
 5. **Leave the evidence.** Commit the two named records and the generated comparison. Describe the hypothesis, result, cost and decision in the PR. Preserve useful [rejected experiments](experiments/README.md) and [failed observations](#review-a-run-with-errors) separately. Keep credentials, private host details, certificates and profiles out of Git.
 
-Run the [full sweep](../BENCHMARKS.md#run-the-comparison) on the affected build before making a broad throughput claim. For changes to shared routes or certificate handling, check both Go images under sustained traffic. [Refresh the README](#refresh-the-readme-charts) only from verified records, then run `./bench/verify`. Follow the [image release guide](../docs/releasing.md) to ship the change.
+Run the [full sweep](../BENCHMARKS.md#run-the-comparison) on the affected build before making a broad throughput claim. For changes to shared routes or certificate handling, check Ingress under sustained traffic. [Refresh the README](#refresh-the-readme-charts) only from verified records, then run `./bench/verify`. Follow the [image release guide](../docs/releasing.md) to ship the change.
 
 ## Compare a change
 
 A live comparison requires the same load driver on both sides. The current driver honors HTTP responses that signal the end of a connection. Records from earlier drivers still replay offline. Take a fresh baseline before testing a code change.
 
-Start from a clean checkout. This example measures the pooled Go image with persistent HTTPS requests and mixed API calls. Pick a new record name for each baseline.
+Start from a clean checkout. This example measures GoForj Ingress with persistent HTTPS requests and mixed API calls. Pick a new record name for each baseline.
 
 ```sh
-./bench/run --host docker@lab --pooled --cases tls api --seconds 5 --repeat 2 --record my-lab
+./bench/run --host docker@lab --cases tls api --seconds 5 --repeat 2 --record my-lab
 ```
 
-A passing run writes `bench/records/my-lab/report.md`. Commit that directory. Make and commit the proxy change, then rerun on the same machine with a clean working tree. The runner inherits the image variant, cases, duration, and trial count from the baseline.
+A passing run writes `bench/records/my-lab/report.md`. Commit that directory. Make and commit the proxy change, then rerun on the same machine with a clean working tree. The runner inherits the cases, duration and trial count from the baseline.
 
 ```sh
 ./bench/run --host docker@lab --compare bench/records/my-lab --record my-change
@@ -80,64 +86,30 @@ A passing run writes `bench/records/my-lab/report.md`. Commit that directory. Ma
 
 Open `bench/records/my-change/comparison.md`. The first five tables compare all four proxies. The trial medians show how each proxy changed against its own baseline. Look for changes in the other proxies before attributing a difference to GoForj.
 
-### Compare the two Go images
-
-The [GoForj CLI preview](https://github.com/goforj/goforj/pull/453) builds the standard image with `--ingress native` and the [pooled HTTP/1.1 image](../docs/docker.md#pooled-http11) with `--ingress pooled`. Check the pooled method and connection limits before choosing it. Both image IDs from the CLI on Linux amd64 matched the IDs in the [standard](records/native-idle-128/plan.json) and [pooled](records/pooled-vs-native/plan.json) benchmark plans.
-
-These are median verified requests per second across four seven-second trials per proxy. Both runs used the same Linux host, two CPUs per proxy and the same load generator. Low-rate soak tests ran in the background. Every response passed verification.
-
-<!-- images:start -->
-
-| Workload | GoForj | Traefik | Caddy | NGINX |
-|---|---:|---:|---:|---:|
-| HTTPS, standard | 54,992 | 47,899 | 36,746 | 106,098 |
-| HTTPS, pooled | 106,605 | 47,957 | 36,529 | 104,769 |
-| Mixed API, standard | 61,134 | 54,797 | 39,792 | 124,561 |
-| Mixed API, pooled | 128,583 | 54,432 | 39,751 | 125,047 |
-
-<!-- images:end -->
-
-With 512 HTTPS clients and 128 mixed API clients, pooling roughly doubled GoForj throughput. NGINX used less peak memory on both workloads and had lower mixed API p99 latency. See the [standard run](records/native-idle-128/report.md) and [pooled comparison](records/pooled-vs-native/comparison.md) for latency, CPU time and memory.
-
-To repeat both runs on your host, keep the checkout unchanged between commands.
-
-```sh
-./bench/run --host docker@lab --native --cases tls api --seconds 7 --repeat 4 --record standard
-./bench/run --host docker@lab --pooled --compare bench/records/standard --record pooled
-```
-
 ## Choose a workload
 
-| Option for a new run | Go proxy under test | Use it for |
-|---|---|---|
-| `--pooled` | Deployable Go image with pooled HTTP/1.1 | TLS, live route lookup, and pooled forwarding |
-| `--native` | Deployable Go image with the standard HTTP library | Standard HTTP forwarding, TCP, and UDP |
-| Neither option | Standalone lab proxy with a fixed backend | Isolating forwarding costs without certificate management or live routes |
-
-The two deployable images share TCP and UDP code. The standalone HTTP handler rejects protocol upgrades. To run the same cases as the recorded tests on a different machine, supply the settings explicitly.
+The runner builds the same Dockerfile as the release. Use `--cases` to isolate a path or omit it to run the ten default workloads.
 
 ```sh
-./bench/run --host docker@lab --pooled --cases tls api upload download events churn --seconds 5 --repeat 2
-./bench/run --host docker@lab --native --cases http tcp hold udp --seconds 5 --repeat 2
+./bench/run --host docker@lab --cases tls api upload download events churn --seconds 5 --repeat 2
+./bench/run --host docker@lab --cases http tcp hold udp --seconds 5 --repeat 2
 ```
 
 Use `--clients` with a single `http`, `tls`, `api`, `tcp` or `udp` workload to test 1 to 2,048 concurrent clients. A comparison reuses the saved client count.
 
 ```sh
-./bench/run --host docker@lab --pooled --cases http --clients 512 --record busy
+./bench/run --host docker@lab --cases http --clients 512 --record busy
 ./bench/run --host docker@lab --compare bench/records/busy
-./bench/run --host docker@lab --pooled --cases tcp --clients 64
-./bench/run --host docker@lab --pooled --cases udp --clients 64
+./bench/run --host docker@lab --cases tcp --clients 64
+./bench/run --host docker@lab --cases udp --clients 64
 ```
 
-The earlier two-proxy [pooled HTTPS results](records/pooled-native-clean/report.md) and [native transport results](records/native-transport/report.md) used the case selections above. New runs also test Traefik and Caddy. Each `plan.json` identifies the source commit and records whether the working tree had local changes. Choose a run with `"dirty": false` when you need to check out the exact source. Earlier experiments with local changes can still be replayed from their saved samples.
-
-Run `./bench/run --host docker@lab` for all default cases against the standalone proxy. By default, each proxy gets ten seconds per timed workload in each of two trials. The second trial reverses proxy order. Clients warm their connections before timing and wait for a complete reply before sending the next request.
+Run `./bench/run --host docker@lab` for all default cases against Ingress. By default, each proxy gets ten seconds per timed workload in each of two trials. The second trial reverses proxy order. Clients warm their connections before timing and wait for a complete reply before sending the next request.
 
 | Case | Clients | What the driver verifies |
 |---|---:|---|
 | `tls` | 512 | 1 KiB GET over persistent TLS 1.3 connections |
-| `http` | 64 | 1 KiB GET over cleartext HTTP/1.1 in the lab, or a verified HTTPS redirect with `--native` or `--pooled` |
+| `http` | 64 | GET over cleartext HTTP/1.1 with a verified redirect to HTTPS |
 | `api` | 128 | Two GETs, a 4 KiB POST and a missing resource per cycle over TLS, including 201 and 404 responses |
 | `upload` | 16 | 1 MiB PUT over TLS, checked byte for byte by the backend |
 | `download` | 16 | 1 MiB GET over TLS, checked byte for byte by the client |
@@ -147,10 +119,10 @@ Run `./bench/run --host docker@lab` for all default cases against the standalone
 | `udp` | 256 | 64-byte echoes with a client ID, sequence number and 250 ms deadline |
 | `hold` | 10,000 | A request on every TCP connection before and after an idle interval |
 
-To keep 2,000 TLS connections active, opt into `tls2k`. It sends the same 1 KiB GET as `tls`. Each client waits for its reply and immediately sends another request. This workload runs close to the pooled listener's 2,048-connection limit.
+To keep 2,000 TLS connections active, opt into `tls2k`. It sends the same 1 KiB GET as `tls`. Each client waits for its reply and immediately sends another request. This workload runs close to the 2,048-connection limit of a single HTTP/1.1 upstream pool.
 
 ```sh
-./bench/run --host docker@lab --pooled --cases tls2k --seconds 15 --repeat 2
+./bench/run --host docker@lab --cases tls2k --seconds 15 --repeat 2
 ```
 
 For a separate capacity check, use a host with space for at least 110,000 more connection tracking entries. This test creates 50,000 connections on each side of the proxy.
@@ -161,7 +133,7 @@ For a separate capacity check, use a host with space for at least 110,000 more c
 
 ### TCP and UDP by client count
 
-Each row links to four seven-second trials per proxy on the same Linux host. TCP measures verified 1 KiB responses per second. UDP measures verified 64-byte echoes per second. Each proxy had two CPUs. Two low-rate soak tests ran in the background.
+These historical results predate v0.3.0. Each row links to four seven-second trials per proxy on the same Linux host. TCP measures verified 1 KiB responses per second. UDP measures verified 64-byte echoes per second. Each proxy had two CPUs. Two low-rate soak tests ran in the background.
 
 <!-- transports:start -->
 
@@ -190,25 +162,17 @@ Each client sends its own ID and sequence number and checks the complete reply. 
 
 ## Run a soak test
 
-In the [six-minute CertMagic test](soaks/certmagic-6m/report.md), each Go image renewed its certificate twice and switched backends twice. Clients verified 53,779 exchanges across the two Go images without a traffic error. The private issuer used five-minute certificates to exercise renewal during the short run. To repeat it in a disposable checkout of [`b252d2c`](https://github.com/goforj/ingress/tree/b252d2c041df15453c7a3414388fda7ba58c2dff), change `lifetime 15m` to `lifetime 5m` in `bench/soak.py` and run `./bench/soak.py --minutes 6`.
-
-In [22 hours of mixed traffic](soaks/validated-22h/report.md), clients verified 25,753,011 exchanges across five proxies without a traffic error. Standard Go completed 99.952% of its schedule. Each Go build switched backends 264 times and renewed a short-lived certificate 131 times through a private issuer.
-
-The [initial 23-hour run](observations/initial-23h/report.md) recorded 110 errors on NGINX. The client tried to reuse connections after the server sent `Connection: close`. The [corrected driver](https://github.com/goforj/ingress/commit/cd44daa2d24b5998c9f52fefdc16ccd00583b3a9) opened a new connection for the next request. Both runs used the same five image IDs and overlapped on the lab host. These errors are separate from the [four missed responses during a deployment](observations/forj-deploy-7cd30aa/report.md).
-
-Both long runs used the [shared proxy code at `cd44daa`](https://github.com/goforj/ingress/tree/cd44daa2d24b5998c9f52fefdc16ccd00583b3a9). We also tested the two images the [GoForj CLI](https://github.com/goforj/goforj/blob/7cd30aa9204bc2051b0910152e4859455d88992e/internal/forj/deploy_ingress_image.go) builds from [`55c7aad`](https://github.com/goforj/ingress/commit/55c7aad1a7a5262a89da617bece790ca41415bf3), which adds standalone TCP and UDP listeners. In that [four-hour run](soaks/cli-55c7aad-4h/report.md), the clients verified 4,682,489 exchanges across five proxies and reported no traffic errors. Check the schedule coverage and protocol mix before comparing totals.
-
 Use the soak test to check connections, route changes and certificate renewal under steady traffic. For maximum throughput, use [the short comparisons](#compare-a-change).
 
-On a Linux Docker host with cgroup v2, Go 1.26 or later, Python 3.10 or later and OpenSSL, run this from the repository root. The command builds both Go images and the load generator, then exercises all five images for four hours.
+On a Linux Docker host with cgroup v2, Go 1.26 or later, Python 3.10 or later and OpenSSL, run this from the repository root. The command builds Ingress and the load generator, then exercises all four proxies for four hours.
 
 ```sh
 ./bench/soak.py
 ```
 
-Use `--minutes 1` for a smoke test or `--minutes 1440` for a full day. A one-minute run includes a route change. Allow at least 15 minutes to exercise renewal. To reuse existing images or a Linux driver, pass `--native IMAGE`, `--pooled IMAGE` or `--driver PATH`.
+Use `--minutes 1` for a smoke test or `--minutes 1440` for a full day. A one-minute run includes a route change. Allow at least 15 minutes to exercise renewal. To reuse an Ingress image or a Linux driver, pass `--image IMAGE` or `--driver PATH`.
 
-Both Go builds and the three pinned controls run concurrently on separate internal Docker networks. The runner publishes no ports and caps each container at one CPU and 256 MiB. It removes the containers and networks on exit. Docker keeps cached images.
+Ingress and the three pinned controls run concurrently on separate internal Docker networks. The runner publishes no ports and caps each container at one CPU and 256 MiB. It removes the containers and networks on exit. Docker keeps cached images.
 
 | Traffic | Target per proxy |
 |---|---|
@@ -220,7 +184,7 @@ Both Go builds and the three pinned controls run concurrently on separate intern
 
 When an HTTP response signals that the connection will close, the client checks the whole reply and opens a new socket for the next request. A truncated reply or unexpected disconnect still counts as an error. The client never retries a failed exchange.
 
-During every burst, the runner switches each Go proxy between two backends and waits for old requests to drain. An HTTP/2 client checks which backend served its request once per second. A private ACME issuer supplies 15-minute certificates. The controls use static certificates and routes.
+During every burst, the runner switches Ingress between two backends and waits for old requests to drain. An HTTP/2 client checks which backend served its request once per second. A private ACME issuer supplies 15-minute certificates. The controls use static certificates and routes.
 
 ### Read a soak report
 
@@ -230,7 +194,7 @@ On phones, the report shows the opening median, closing median and highest minut
 
 The runner checks every minute for missing traffic, the expected backend, live certificate expiry and out-of-memory kills. Failed checks, exchange errors, an incomplete run or a failed driver result in a nonzero exit. A late response may cause the driver to skip a tick. The report shows verified exchanges as a percentage of scheduled exchanges so those delays remain visible.
 
-To inspect a run in progress, pass its directory to the report reader. The preview only includes minutes that all five proxies have completed. It returns a nonzero status until the full run passes. Omit `--progress` to replay a complete run, including a saved `samples.jsonl.gz` archive.
+To inspect a run in progress, pass its directory to the report reader. The preview only includes minutes that every proxy has completed. It returns a nonzero status until the full run passes. Omit `--progress` to replay a complete run, including a saved `samples.jsonl.gz` archive.
 
 ```sh
 python3 bench/soak_report.py bench/results/four-hours --progress
@@ -250,7 +214,7 @@ python3 bench/soak_report.py bench/results/four-hours --save-failed first-attemp
 
 ## Profile the Go proxy
 
-Use `--profile` to measure the standard Go image after warmup. Combine `--pooled --profile` to profile the pooled image. The runner builds a temporary image with a private Unix socket for the load driver. The regular image has no profiling endpoint.
+Use `--profile` to measure Ingress after warmup. The runner builds a temporary image with a private Unix socket for the load driver. The regular image has no profiling endpoint.
 
 ```sh
 ./bench/run --host docker@lab --profile --cases tcp udp tls --seconds 4 --repeat 2
@@ -264,14 +228,14 @@ Set `run_dir` to the printed directory and inspect the first TCP trial with Go's
 go tool pprof -top "$run_dir/tcp-1.cpu.pprof"
 ```
 
-CPU profiles stay in the results directory when you save a named record. For a throughput comparison, repeat the same image choice without `--profile`. Use `--native` explicitly for the standard image.
+CPU profiles stay in the results directory when you save a named record. For a throughput comparison, repeat the same workloads without `--profile`.
 
 ### Profile memory under load
 
 Use `--heap` to find which Go allocations stay live while requests are in flight. It enables `--profile`, samples an allocation every 4 KiB on average and forces a garbage collection about 250 ms after warmup. The probe saves CPU and heap profiles locally. Set `run_dir` to the printed results directory.
 
 ```sh
-./bench/run --host docker@lab --pooled --heap --cases http --clients 512 --seconds 4 --repeat 1
+./bench/run --host docker@lab --heap --cases http --clients 512 --seconds 4 --repeat 1
 go tool pprof -top -inuse_space "$run_dir/http-1.heap.pprof"
 go tool pprof -top "$run_dir/http-1.cpu.pprof"
 ```
@@ -288,22 +252,21 @@ Collect CPU and live heap profiles without Docker from the repository root. The 
 
 ```sh
 profile_dir=$(mktemp -d)
-GOWORK=off go test -run '^TestNativeCapacityProfile$' -v . -args -capacity-output "$profile_dir/native" -capacity-clients 8 -capacity-duration 1s
-GOWORK="$PWD/pooled.work" go test -tags pooled -overlay=pooled/overlay.json -run '^TestNativeCapacityProfile$' -v . -args -capacity-output "$profile_dir/pooled" -capacity-clients 8 -capacity-duration 1s
-go tool pprof -top -inuse_space "$profile_dir/pooled/heap.pprof"
+GOWORK=off go test -run '^TestNativeCapacityProfile$' -v . -args -capacity-output "$profile_dir/ingress" -capacity-clients 8 -capacity-duration 1s
+go tool pprof -top -inuse_space "$profile_dir/ingress/heap.pprof"
 ```
 
 Each empty output directory receives `cpu.pprof`, `heap.pprof`, `heap-after-load.pprof` and `result.json`. The JSON includes live heap and stack bytes, verified replies, source revision, dirty state, toolchain, CPU time and origin connection counts. Use `-capacity-clients 512` or `2000` and `-capacity-duration 6s` to repeat the capacity diagnostics. `-capacity-procs` changes the proxy's processor count. Collection stops after 4,096 origin connections to bound local connection churn.
 
-In native mode, `-capacity-idle-conns` overrides the idle origin cache for an experiment. `-capacity-idle-wait 31s` adds a snapshot after clients close and the production 30-second idle timeout expires. The JSON records open origin sockets after load and after the wait, alongside both memory snapshots.
+For an isolated Go transport experiment, `-capacity-idle-conns` replaces the normal listener with a reference server and sets the idle origin cache size. `-capacity-idle-wait 31s` adds a snapshot after clients close and the production 30-second idle timeout expires. The JSON records open origin sockets after load and after the wait, alongside both memory snapshots.
 
-To compare native origin reuse with finite traffic on Linux or macOS, run three bursts per idle limit. Reverse `-capacity-burst-order` in a later run to check order effects. The driver and backend share the process in this finite comparison. Its connection counts and local p99 are separate from the isolated proxy profiles above.
+To compare origin reuse with the reference server with finite traffic on Linux or macOS, run three bursts per idle limit. Reverse `-capacity-burst-order` in a later run to check order effects. The driver and backend share the process in this finite comparison. Its connection counts and local p99 are separate from the isolated proxy profiles above.
 
 ```sh
 GOWORK=off go test -run '^TestNativeOriginBursts$' -v . -args -capacity-origin-bursts -capacity-clients 512 -capacity-burst-order 128,256,512 -capacity-output "$profile_dir/bursts"
 ```
 
-Each native route owns its transport. An experimental 512-connection idle cache can retain up to 384 more origin sockets than 128 for at most 30 seconds without reuse. Retiring the route closes its idle connections immediately. This per-route cache has no fixed host-wide ceiling, and it does not cap concurrent requests.
+Each reference route owns its transport. An experimental 512-connection idle cache can retain up to 384 more origin sockets than 128 for at most 30 seconds without reuse. Retiring the route closes its idle connections immediately. This per-route cache has no fixed host-wide ceiling, and it does not cap concurrent requests.
 
 For a cumulative idle-cache measurement, run `TestNativeIdleFootprint` with `-capacity-idle-routes 4 -capacity-clients 512 -capacity-burst-order 128,512`. It checks open origin sockets across independent routes and their release on retirement. Heap and stack deltas cover both sides of the loopback connections in one process, so they conservatively bound the proxy cache cost and differ from container memory. The complete diagnostic stays within 4,096 origin connections.
 
@@ -313,7 +276,7 @@ See the [native idle connection experiment](experiments/README.md#idle-connectio
 
 ### Shared redirect workers
 
-On Linux, the pooled image uses the full fasthttp server for up to two open connections per Go processor. Additional connections share a parser and response buffers per worker for complete GET redirects to registered hosts. The worker parses each request with fasthttp and uses the same redirect handler as the full server. Each request checks the current route table. The configured header capacity, connection limit, read timeout and idle timeout still apply.
+On Linux, Ingress uses the full fasthttp server for up to two open connections per Go processor. Additional connections share a parser and response buffers per worker for complete GET redirects to registered hosts. The worker parses each request with fasthttp and uses the same redirect handler as the full server. Each request checks the current route table. The configured header capacity, connection limit, read timeout and idle timeout still apply.
 
 Workers start after their first socket arrives and park through Go's network poller while idle. A blocking poll syscall can keep a Go processor unavailable to other listeners until the runtime reclaims it. The [idle-wait comparison](records/tls-api-runtime-poller/comparison.md) includes the resulting TLS/API regression and the correction. The [original-source control](records/tls-api-original-clean/report.md) checks performance before shared redirect workers.
 
@@ -323,23 +286,23 @@ The [64-client comparison](records/redirect-64-stable/comparison.md) and [512-cl
 
 ```sh
 for clients in 64 512; do
-    ./bench/run --host docker@lab --pooled --cases http --clients "$clients" --seconds 8 --repeat 4
+    ./bench/run --host docker@lab --cases http --clients "$clients" --seconds 8 --repeat 4
 done
 ```
 
 Also test persistent HTTPS and mixed API requests while the cleartext listener is idle. The [clean-source confirmation](records/tls-api-stable/comparison.md) retains the original throughput. NGINX still has lower p99 latency and peak memory in these two workloads.
 
 ```sh
-./bench/run --host docker@lab --pooled --cases tls api --seconds 5 --repeat 2
+./bench/run --host docker@lab --cases tls api --seconds 5 --repeat 2
 ```
 
-Other operating systems use the full pooled server for every redirect. The standard Go image and NGINX compatibility image keep their existing HTTP listeners.
+Other operating systems use the full HTTP/1.1 server for every redirect.
 
 The [origin-read scheduling experiment](experiments/README.md) preserved protocol handling and dial deadlines but reduced mixed API throughput and increased HTTPS tail latency. Its four-proxy comparison and source patch remain available for reproduction.
 
 ### Redirect buffers
 
-Before the shared workers, the pooled listener recycled its response writer before yielding to other connections. A separate experiment kept a smaller writer per client. Compare the two changes against the same baseline on the two-CPU proxy.
+Before the shared workers, the HTTP/1.1 listener recycled its response writer before yielding to other connections. A separate experiment kept a smaller writer per client. Compare the two changes against the same baseline on the two-CPU proxy.
 
 | Clients | Original writer | 1 KiB writer | Recycled writer |
 |---:|---|---|---|
@@ -356,14 +319,14 @@ Two further experiments at 512 clients kept the same request header limit. Neith
 
 ### Redirect scheduling
 
-The full pooled server yields when its number of open connections exceeds twice the value of `GOMAXPROCS` at startup. This includes its idle connections. On Linux, this applies to delegated connections. Shared redirect workers use readiness events instead.
+The HTTP/1.1 server yields when its number of open connections exceeds twice the value of `GOMAXPROCS` at startup. This includes its idle connections. On Linux, this applies to delegated connections. Shared redirect workers use readiness events instead.
 
 The [4-client](records/redirect-4-yield/comparison.md), [64-client](records/redirect-64-yield/comparison.md) and [512-client](records/redirect-512-yield/comparison.md) experiments yielded after every response. That cost 7.4% throughput at four clients. The linked reports include the baseline from before the scheduling and buffer changes.
 
-The [guarded listener profile](records/redirect-guarded-profile/comparison.md) and [unconditional yield profile](records/redirect-yield-profile/comparison.md) show what changed when the pooled listener yielded between requests. With 64 persistent clients, Linux counted 2.00 reads per redirect before the change and 1.01 after it. Writes held at 1.00 and neither run triggered garbage collection. The Linux counters omit some socket operations. Reproduce the profile with the same client count and duration.
+The [guarded listener profile](records/redirect-guarded-profile/comparison.md) and [unconditional yield profile](records/redirect-yield-profile/comparison.md) show what changed when the HTTP/1.1 listener yielded between requests. With 64 persistent clients, Linux counted 2.00 reads per redirect before the change and 1.01 after it. Writes held at 1.00 and neither run triggered garbage collection. The Linux counters omit some socket operations. Reproduce the profile with the same client count and duration.
 
 ```sh
-./bench/run --host docker@lab --profile --pooled --cases http --seconds 6 --repeat 1
+./bench/run --host docker@lab --profile --cases http --seconds 6 --repeat 1
 ```
 
 ### Check buffer reuse
@@ -380,7 +343,7 @@ Run the allocation checks and benchmarks from the repository root.
 
 ```sh
 go test -run 'Allocations|StreamSizing|BurstBuffers' -bench 'Benchmark(Receive|CopyBuffer)$' -benchmem ./...
-go -C pooled test -run '^$' -bench '^BenchmarkPeerHeaders$' -benchmem .
+go -C internal/http1 test -run '^$' -bench '^BenchmarkPeerHeaders$' -benchmem .
 ```
 
 Look for zero allocations per operation after warmup. The benchmarks isolate a pipe read, an HTTP copy buffer cycle, and client address formatting. The proxy counters also include connection management and pool misses.
@@ -388,16 +351,18 @@ Look for zero allocations per operation after warmup. The benchmarks isolate a p
 Measure buffered forwarding with 1 KiB and 64 KiB replies. The in-memory upstream isolates copying and header processing. Go's buffer pools may need several iterations to adapt to the larger reply.
 
 ```sh
-go -C pooled test -run '^$' -bench '^BenchmarkBufferedForward$' -benchmem -count=3 .
+go -C internal/http1 test -run '^$' -bench '^BenchmarkBufferedForward$' -benchmem -count=3 .
 ```
 
-Measure the pooled HTTP/1.1 redirect handler without client or network overhead. The benchmark checks the HTTPS destination for the root, a short path, a longer path and a query string. The four-proxy `http` workload measures the complete request for `GET /`.
+Measure the HTTP/1.1 redirect handler without client or network overhead. The benchmark checks the HTTPS destination for the root, a short path, a longer path and a query string. The four-proxy `http` workload measures the complete request for `GET /`.
 
 ```sh
-GOWORK="$PWD/pooled.work" go test -tags pooled -overlay=pooled/overlay.json -run '^TestPooledRedirects$' -bench '^BenchmarkPooledRedirect$' -benchmem -count=3 .
+GOWORK=off go test -run '^TestIngressRedirects$' -bench '^BenchmarkIngressRedirect$' -benchmem -count=3 .
 ```
 
 ## Earlier experiments
+
+The [v0.2.0 measurements](https://github.com/goforj/ingress/blob/89b36eb3ce7f74213a6f5c0c44c53c4c1952b616/BENCHMARKS.md) cover the separate builds available at the time. The [22-hour run](soaks/validated-22h/report.md), [four-hour CLI test](soaks/cli-55c7aad-4h/report.md) and [six-minute certificate test](soaks/certmagic-6m/report.md) keep their original labels and samples. Use the [current commands](#compare-a-change) for new work.
 
 In a [test with 2,000 active HTTPS clients](observations/tls2k-busy/report.md), the pooled listener rejected requests when all 1,024 upstream connections were busy. It now waits up to 250 ms for a connection. All four proxies completed the [two 15-second follow-up trials](records/tls2k-wait/report.md) with zero errors.
 
@@ -436,34 +401,34 @@ Use `./bench/verify` to catch missing inputs or stale reports before committing.
 
 ### Review a run with errors
 
-The [four-proxy report](observations/four-proxy/report.md) includes all trials, including failed UDP verification. The runner preserves measured rates in the detailed table but marks failed cells in the summary. You can replay the report with Python alone. Expect exit code 1 because the run contains errors.
+The [ten-workload sweep](observations/unified-workloads/report.md) contains 74 trials. GoForj passed all 20 of its trials. With 256 UDP clients, Traefik recorded 465 errors. The summary marks that rate **FAIL** and the [CSV](observations/unified-workloads/results.csv) keeps every measurement. Stock Caddy does not handle raw TCP or UDP.
 
-The [ten-workload sweep](observations/pooled-sweep-486fcca/report.md) ran on Linux amd64 while two low-rate soak tests were active. The driver checked all 148 trials across the four proxies. GoForj passed all 40 of its trials. With 256 UDP clients, the driver verified 5,371,596 replies through Traefik and recorded 1,373 errors. The summary marks the UDP rate **FAIL** and the [CSV](observations/pooled-sweep-486fcca/results.csv) keeps every measurement. The [earlier sweep](observations/runtime-sweep/report.md) remains available for comparison.
+Replay the report with Python alone. Expect exit code 1 because the run contains errors.
 
 ```sh
-./bench/run --report bench/observations/four-proxy
+./bench/run --report bench/observations/unified-workloads
 ```
 
 To share a complete run that failed verification, copy its `plan.json` and `samples.jsonl` into a new directory under `bench/observations/`. Run `./bench/run --report` with that directory to generate the report and CSV. Check in all four files. The offline tests replay these observations and reject them as comparison baselines.
 
 ### Refresh the README charts
 
-Run `python3 bench/readme.py` from the repository root. It rebuilds the [full comparison](../BENCHMARKS.md#results), the [Go image](#compare-the-two-go-images) and [TCP and UDP](#tcp-and-udp-by-client-count) tables in this guide, and the SVG charts in `docs/images/`. The [README chart](../README.md#benchmarks) and the full report use the [512-client redirects](records/redirect-512-stable/report.md) and the [API and HTTPS trials](records/tls-api-stable/report.md). Each workload or metric has a linear scale from zero to its largest value. The bar lengths use unrounded measurements.
+Run `python3 bench/readme.py` from the repository root. It rebuilds the [full comparison](../BENCHMARKS.md#results), the historical [TCP and UDP table](#tcp-and-udp-by-client-count) in this guide, and the SVG charts in `docs/images/`. The [README chart](../README.md#benchmarks) and the full report use one [four-proxy run](records/unified/report.md) for HTTP redirects, mixed API requests and HTTPS. Each workload or metric has a linear scale from zero to its largest value. The bar lengths use unrounded measurements.
 
 The workload table shows the recorded client counts on desktop. Compact tables keep all four proxies visible on phones. Bold numbers mark the highest displayed count in each row, including ties. Expand the results below a table to copy the values as text.
 
-When updating the comparison, select complete, verified runs in [readme.py](readme.py). Use the same host, pooled image, workload and control images for the featured results. The [full sweep](observations/pooled-sweep-486fcca/report.md) stays separate so readers can also inspect failed or unsupported cases. Run `python3 -B -m unittest discover -s bench` to check the tables and charts against the saved trials.
+When updating the comparison, select complete, verified runs in [readme.py](readme.py). Use the same host, Ingress image, workload and control images for the featured results. The [full sweep](observations/unified-workloads/report.md) stays separate so readers can also inspect failed or unsupported cases. Run `python3 -B -m unittest discover -s bench` to check the tables and charts against the saved trials.
 
 ## Find the source
 
 | File | Responsibility |
 |---|---|
-| [run](run) | Parses flags, builds the driver, packages the native image, and transfers files over SSH. |
+| [run](run) | Parses flags, builds the driver, packages the Ingress image, and transfers files over SSH. |
 | [worker.py](worker.py) | Runs containers and collects Linux cgroup metrics. |
 | [soak.py](soak.py), [soak.go](soak.go) and [soak_report.py](soak_report.py) | Exercise and verify live route changes, short-lived certificates and sustained traffic in private networks. |
 | [readme.py](readme.py) and [charts.py](charts.py) | Draw the charts and tables from the same measurements as the reports. |
 | [driver.go](driver.go) and [fixture.go](fixture.go) | Generate load, serve known responses, and verify payloads. |
-| [proxies.py](proxies.py) | Pins Traefik and Caddy, defines their routes, and selects the supported workloads. |
+| [proxies.py](proxies.py) | Pins Traefik, Caddy and NGINX, defines their routes, and selects the supported workloads. |
 | [main.go](main.go) and [nginx.conf](nginx.conf) | Configure the standalone Go proxy and NGINX control. |
 | [profile.go.tmpl](profile.go.tmpl) and [heap.go.tmpl](heap.go.tmpl) | Add CPU sampling, runtime counters and optional heap snapshots to the temporary Go image. |
 | [report.py](report.py) and [test_report.py](test_report.py) | Validate samples, render reports, and check offline replay. |
