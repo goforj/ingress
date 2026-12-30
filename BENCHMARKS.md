@@ -17,7 +17,7 @@ Rates, p99 latency and CPU time are medians. Peak memory is the highest sample. 
 
 ### Two apps on one host
 
-The [deployment lab](bench/deploy/README.md) sends traffic to two apps on one host. It switches the first app to a new release, rejects a release that fails its readiness check and rolls back. The second app stays on its original container throughout the test.
+In the [deployment test](bench/deploy/records/unified/report.md), clients verified **1,055,000 requests with zero misses or retries**. The GoForj CLI upgraded Shop, rejected an unhealthy release and rolled back while Ledger kept serving traffic on the same proxy. [Run this test](bench/deploy/README.md#run-it)
 
 <!-- benchmarks:start -->
 

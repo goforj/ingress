@@ -357,6 +357,27 @@ class DeploymentTest(unittest.TestCase):
                     report,
                 )
 
+    def test_unified_bootstrap_and_switch(self):
+        root = Path(__file__).parent / "deploy" / "records" / "unified"
+        meta = json.loads((root / "environment.json").read_text())
+        self.assertFalse(meta["dirty"])
+        self.assertEqual(meta["variant"], "go")
+        self.assertEqual(meta["image"], json.loads((root / "launch.json").read_text())[-1])
+        case = root / "go" / "switch"
+        events = json.loads((case / "run.json").read_text())["events"]
+        self.assertEqual(
+            list(events), ["upgrade", "upgraded", "reject", "rejected", "rollback", "reverted", "verified"]
+        )
+        rows, oom = replay.read_case(root / "go", "switch")
+        self.assertFalse(oom)
+        self.assertFalse(any(row["retries"] or replay.misses(row) for row in rows))
+        report = (root / "report.md").read_text()
+        for key, expected in (("offered", 1_055_000), ("http2", 263_750), ("post", 206_800)):
+            self.assertEqual(sum(row[key] for row in rows), expected)
+            self.assertIn(f"{expected:,}", report)
+        for row in rows:
+            self.assertIn(f"| {row['offered']:,} | {row['us'][2] / 1000:.3f} ms |", report)
+
     def test_pooled_bootstrap_used_the_pressure_test_image(self):
         root = Path(__file__).parent / "observations" / "forj-deploy-856b4f73"
         source = root / "pooled-cli"

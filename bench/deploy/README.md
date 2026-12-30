@@ -2,9 +2,16 @@
 
 Check whether two generated GoForj Apps keep returning the right responses when one changes releases or slows down. The client runs inside Docker with a private test CA. No public DNS, public listener or application credentials are needed.
 
+[See the latest run](records/unified/report.md) for a fresh host, a second app and a live rollback. Clients verified 1,055,000 requests with zero misses or retries.
+
+<details>
+<summary>Earlier deployment tests</summary>
+
 [Read the historical five-image comparison](../observations/forj-deploy-7cd30aa/report.md) during a traffic ramp, a live deployment and a surge of slow requests. The report includes the failed trials and a command to regenerate the tables offline.
 
 [Check the follow-up trials](../observations/forj-deploy-856b4f73/report.md) for the earlier standard and pooled Go images. These saved runs retain their original runtime names.
+
+</details>
 
 ## Run it
 

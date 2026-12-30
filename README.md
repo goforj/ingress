@@ -73,7 +73,7 @@ Check the route with `forj deploy:status`. Run `forj deploy` again to ship the n
 
 ## Benchmarks
 
-When you [switch versions](docs/docker.md#switch-versions), new requests go to the new container while active requests finish on the old one.
+In a [two-app deployment test](bench/deploy/records/unified/report.md), clients verified **1,055,000 requests with zero misses or retries** through an upgrade, a rejected release and a rollback.
 
 The chart compares the same three workloads on four proxies. Each had two CPUs and the same backend on one Linux host.
 
